@@ -1,0 +1,5 @@
+{
+  "description": "20 tabs at the default window size, last tab active: the tabs have shrunk to 100px and scroll, the active (last) tab is fully in view, and the + button is visible right after the tabs at the right end of the strip, inside the card. No tab paints over +, past the card edge or over the sidebar.",
+  "view": "List",
+  "state": {"session": {"tabs": {"repeat": 20, "path": "$FIXTURE"}, "active": 19}}
+}

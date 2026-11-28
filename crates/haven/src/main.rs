@@ -67,6 +67,12 @@ fn capture_mode() -> bool {
     std::env::var("HAVEN_CAPTURE").as_deref() == Ok("1")
 }
 
+/// `HAVEN_HIDE_SIDEBAR=1` opens the window with the sidebar hidden (as after
+/// View ▸ Toggle Sidebar), so captures can show the traffic-light inset.
+fn sidebar_hidden_at_launch() -> bool {
+    std::env::var("HAVEN_HIDE_SIDEBAR").as_deref() == Ok("1")
+}
+
 fn parse_size(s: &str) -> Option<(f32, f32)> {
     let (w, h) = s.trim().split_once(['x', 'X'])?;
     let (w, h): (f32, f32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
@@ -109,7 +115,13 @@ fn open_window(cx: &mut App, args: Vec<PathBuf>) -> WindowHandle<Workspace> {
         },
         |window, cx| {
             install_backdrop(window);
-            let ws = cx.new(|cx| Workspace::new(tabs, active, window, cx));
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(tabs, active, window, cx);
+                if sidebar_hidden_at_launch() {
+                    ws.sidebar_visible = false;
+                }
+                ws
+            });
             let focus = ws.read(cx).active_tab().read(cx).focus.clone();
             window.focus(&focus);
             ws

@@ -1,0 +1,6 @@
+{
+  "description": "20 tabs at 900x560, last tab active: the tabs are 100px wide and clipped to the strip, the active (last) tab is fully in view at the right end of the tabs, and the + button stays visible right after them, inside the card. No tab paints over +, past the card edge or over the sidebar.",
+  "view": "List",
+  "size": "900x560",
+  "state": {"session": {"tabs": {"repeat": 20, "path": "$FIXTURE"}, "active": 19}}
+}

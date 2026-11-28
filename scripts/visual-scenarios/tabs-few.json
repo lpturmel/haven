@@ -1,0 +1,5 @@
+{
+  "description": "3 tabs at the default window size, middle tab active: a strip that fits looks as before, with 200px tabs, the + button 4px right of the last tab, and empty strip space after it. No scrollbar.",
+  "view": "List",
+  "state": {"session": {"tabs": {"repeat": 3, "path": "$FIXTURE"}, "active": 1}}
+}
