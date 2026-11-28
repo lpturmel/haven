@@ -4,17 +4,25 @@
     scripts/visual-scenario.py <scenario.json> <fixture-dir> <state.json-out>
 
 A scenario file lives in scripts/visual-scenarios/<name>.json and adds one
-capture to every visual check, so a UI feature keeps its own regression shot:
+capture to every visual check, so a UI feature keeps its own regression shot.
+Example (plain JSON, copy as is):
 
     {
       "description": "20 tabs at 900x560: + stays visible, active tab in view",
-      "view": "List",                 // default_view (List, Grid, Columns)
-      "size": "900x560",              // optional, sets HAVEN_WINDOW_SIZE
-      "env": {"HAVEN_FONT_SMOOTHING": "1"},   // optional extra launch env
-      "state": {"session": {"tabs": ["$FIXTURE", "$FIXTURE/src"], "active": 1}},
-      "args": ["$FIXTURE"],           // optional folder(s) to open
-      "check_sidebar": true           // optional; false skips the luminance check
+      "view": "List",
+      "size": "900x560",
+      "env": {"HAVEN_FONT_SMOOTHING": "1"},
+      "state": {"session": {"tabs": {"repeat": 20, "path": "$FIXTURE"}, "active": 19}},
+      "args": ["$FIXTURE"],
+      "check_sidebar": true
     }
+
+Keys: "description" (what the capture must show; reviewers judge it against
+this), "view" (default_view: List, Grid or Columns; default List), "size"
+(optional "<w>x<h>" points, at least 900x560; sets HAVEN_WINDOW_SIZE), "env"
+(optional extra HAVEN_* launch variables, strings only; HAVEN_STATE_DIR and
+HAVEN_CAPTURE are reserved), "state" (optional, see below), "args" (optional
+folders to open), "check_sidebar" (optional; false skips the luminance check).
 
 The capture is named after the file. "$FIXTURE" anywhere in a string becomes
 the fixture folder. "state" is merged over the default state (fixture start
@@ -30,6 +38,17 @@ import sys
 from pathlib import Path
 
 VIEWS = {"List", "Grid", "Columns"}
+RESERVED_ENV = {"HAVEN_STATE_DIR", "HAVEN_CAPTURE"}
+
+
+def has_nul(value):
+    if isinstance(value, str):
+        return "\0" in value
+    if isinstance(value, list):
+        return any(has_nul(v) for v in value)
+    if isinstance(value, dict):
+        return any(has_nul(k) or has_nul(v) for k, v in value.items())
+    return False
 
 
 def subst(value, fixture):
@@ -58,6 +77,8 @@ def main(argv):
         fail(path, "not valid JSON (%s)" % e)
     if not isinstance(spec, dict):
         fail(path, "must be a JSON object")
+    if has_nul(spec):
+        fail(path, "NUL characters are not allowed")
     name = path.stem
     if not name or not all(c.isalnum() or c in "-_" for c in name):
         fail(path, "file name must be letters, digits, - or _")
@@ -87,15 +108,32 @@ def main(argv):
         state["session"] = session
     state_out.write_text(json.dumps(state) + "\n")
 
-    env = dict(spec.get("env") or {})
+    env = spec.get("env") or {}
+    if not isinstance(env, dict):
+        fail(path, '"env" must be an object')
+    for k, v in env.items():
+        if not k.startswith("HAVEN_") or not all(c.isalnum() or c == "_" for c in k):
+            fail(path, 'env key %r must be a HAVEN_* variable' % k)
+        if k in RESERVED_ENV:
+            fail(path, "env key %s is set by the checker" % k)
+        if k == "HAVEN_WINDOW_SIZE":
+            fail(path, 'set the window size with "size", not env')
+        if not isinstance(v, str):
+            fail(path, "env value for %s must be a string" % k)
+    env = dict(env)
     size = spec.get("size")
-    if size:
-        if not isinstance(size, str) or "x" not in size:
-            fail(path, '"size" must look like "900x560"')
+    if size is not None:
+        w, sep, h = (size if isinstance(size, str) else "").lower().partition("x")
+        try:
+            ok = sep and float(w) >= 900 and float(h) >= 560
+        except ValueError:
+            ok = False
+        if not ok:
+            fail(path, '"size" must be "<w>x<h>" with w >= 900 and h >= 560, like "900x560"')
         env["HAVEN_WINDOW_SIZE"] = size
     args = spec.get("args") or []
-    if not isinstance(args, list):
-        fail(path, '"args" must be a list')
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        fail(path, '"args" must be a list of strings')
 
     fields = [name, "0" if spec.get("check_sidebar") is False else "1",
               " ".join(str(spec.get("description") or "").split())]

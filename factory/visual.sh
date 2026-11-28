@@ -17,4 +17,4 @@ set -euo pipefail
 out="${1:?usage: factory/visual.sh <out-dir>}"
 # Window-only: unattended, so never take focus or record anything but Haven.
 VISUAL_ROOT="${FACTORY_WORKTREE}" VISUAL_WINDOW_ONLY=1 PROFILE=debug \
-    bash "${FACTORY_ROOT}/scripts/visual-check.sh" "${out}"
+    exec bash "${FACTORY_ROOT}/scripts/visual-check.sh" "${out}"

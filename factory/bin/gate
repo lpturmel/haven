@@ -83,6 +83,10 @@ def main(argv):
     if not reason and visual_dir:
         code, vlog = F.run_visual(config, worktree, visual_dir)
         log += "\n==> factory/visual.sh %s\n%s" % (visual_dir, vlog)
+        if code not in (0, 1):
+            # Setup trouble (a slow first launch, a stray instance): once more.
+            code, vlog = F.run_visual(config, worktree, visual_dir)
+            log += "\n==> factory/visual.sh %s (retry)\n%s" % (visual_dir, vlog)
         visual = F.visual_captures(visual_dir)
         if code is None:
             reason = "visual check timed out"

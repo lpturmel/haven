@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -230,15 +231,25 @@ def run_visual(config, worktree, out_dir):
     JOBS.mkdir(parents=True, exist_ok=True)
     with open(JOBS / ".visual.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
+        # Its own process group, so a timeout (or our own death) can take the
+        # whole checker down; Haven itself is launchd's child, killed below.
+        p = subprocess.Popen(["bash", str(script), str(out_dir)], cwd=str(worktree), env=env,
+                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
         try:
-            p = subprocess.run(["bash", str(script), str(out_dir)], cwd=str(worktree), env=env,
-                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               timeout=timeout)
-            return p.returncode, p.stdout
-        except subprocess.TimeoutExpired as e:
-            out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-            return None, out
+            out, _ = p.communicate(timeout=timeout)
+            return p.returncode, out
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            out, _ = p.communicate()
+            return None, out or ""
         finally:
+            # Never leave a floating, click-through Haven behind.
+            exe = Path(worktree).resolve() / "target/bundle/Haven.app/Contents/MacOS/haven"
+            subprocess.run(["pkill", "-KILL", "-f", str(exe)], capture_output=True)
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 

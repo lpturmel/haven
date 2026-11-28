@@ -66,7 +66,6 @@ pub unsafe fn install_sidebar_material(ns_view: *mut std::ffi::c_void) -> bool {
     }
 }
 
-/// Moves `path` to the Trash and returns where it ended up (so it can be undone).
 /// Unattended screenshots (`HAVEN_CAPTURE=1`): float the window above every
 /// other app's windows, on every Space, and let clicks pass through, without
 /// activating the app. It stays visible, so gpui keeps drawing it (it stops
@@ -88,6 +87,7 @@ pub unsafe fn float_for_capture(ns_view: *mut std::ffi::c_void) -> bool {
     }
 }
 
+/// Moves `path` to the Trash and returns where it ended up (so it can be undone).
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {

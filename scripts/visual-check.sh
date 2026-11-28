@@ -73,7 +73,7 @@ fi
 
 PROFILE="${PROFILE:-debug}" "${ROOT_DIR}/scripts/bundle-macos.sh" >/dev/null
 mkdir -p "${OUT_DIR}"
-rm -f "${OUT_DIR}"/*.png "${OUT_DIR}/captures.txt"
+rm -f "${OUT_DIR}/captures.txt"
 
 FIXTURE="$(mktemp -d /tmp/haven-visual.XXXXXX)"
 mkdir -p "${FIXTURE}/src" "${FIXTURE}/docs" "${FIXTURE}/assets"
@@ -129,10 +129,21 @@ capture() {
         [[ -n "${pid}" ]] && break
         sleep 0.1
     done
-    [[ -n "${pid}" ]] || { echo "error: Haven did not start" >&2; exit 1; }
+    [[ -n "${pid}" ]] || { echo "error: Haven did not start" >&2; exit 2; }
     sleep 2.5 # first paint, icons, blur
-    local info wid bounds
-    info="$(swift "${HELPER}" bounds "${pid}")"
+    local info="" wid bounds
+    # The first launch of a fresh ad-hoc-signed bundle can be slow to show.
+    for _ in $(seq 1 20); do
+        info="$(swift "${HELPER}" bounds "${pid}" 2>/dev/null || true)"
+        [[ -n "${info}" ]] && break
+        kill -0 "${pid}" 2>/dev/null || break
+        sleep 0.5
+    done
+    if [[ -z "${info}" ]]; then
+        echo "error: no window for ${name} (Haven pid ${pid} $(kill -0 "${pid}" 2>/dev/null && echo 'still running' || echo 'exited'))" >&2
+        quit_ours "${pid}"
+        return 0
+    fi
     wid="${info%% *}"
     bounds="${info#* }"
     if [[ "${WINDOW_ONLY}" == 1 ]]; then
@@ -162,9 +173,13 @@ status=0
 check() {
     local name="$1" bounds="$2" check_sidebar="$3" desc="$4"
     printf '%s\t%s\n' "${name}" "${desc}" >>"${OUT_DIR}/captures.txt"
+    if [[ ! -f "${OUT_DIR}/${name}.png" && ! -f "${OUT_DIR}/${name}.window.png" ]]; then
+        echo "error: no capture for ${name}: Haven showed no window (crashed or hung?)" >&2
+        status=1
+        return 0
+    fi
     if [[ "${WINDOW_ONLY}" == 1 ]]; then
         printf '%-8s %s  window only\n' "${name}" "${OUT_DIR}/${name}.png"
-        [[ -f "${OUT_DIR}/${name}.png" ]] || { echo "error: no capture for ${name}" >&2; status=1; }
         return 0
     fi
     if [[ ! -f "${OUT_DIR}/${name}.png" ]]; then
