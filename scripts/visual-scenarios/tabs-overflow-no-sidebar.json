@@ -1,0 +1,8 @@
+{
+  "description": "20 tabs at 900x560 with the sidebar hidden, first tab active: the tabs start right of the traffic lights (80px inset) and none paints under them, the first tab is active and in view, later tabs are clipped at the right end of the tab area, and the + button stays visible inside the card.",
+  "view": "List",
+  "size": "900x560",
+  "env": {"HAVEN_HIDE_SIDEBAR": "1"},
+  "state": {"session": {"tabs": {"repeat": 20, "path": "$FIXTURE"}, "active": 0}},
+  "check_sidebar": false
+}
