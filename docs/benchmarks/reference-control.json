@@ -1,0 +1,44 @@
+{
+  "differences": [
+    {
+      "changedPixels": 0,
+      "height": 780,
+      "run": 1,
+      "view": "list",
+      "width": 1240
+    },
+    {
+      "changedPixels": 0,
+      "height": 780,
+      "run": 2,
+      "view": "list",
+      "width": 1240
+    },
+    {
+      "changedPixels": 0,
+      "height": 560,
+      "run": 1,
+      "view": "narrow",
+      "width": 900
+    },
+    {
+      "changedPixels": 0,
+      "height": 560,
+      "run": 2,
+      "view": "narrow",
+      "width": 900
+    }
+  ],
+  "executableBytes": {
+    "baseline": 26353792,
+    "candidate": 26353792
+  },
+  "extraFiles": 0,
+  "medians": [],
+  "overflowTabs": 20,
+  "pairedCaptures": true,
+  "runs": 2,
+  "samples": [],
+  "settleMs": 1000,
+  "warmups": 0
+}
