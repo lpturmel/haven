@@ -1,38 +1,26 @@
 #!/usr/bin/env bash
+# Build the native Blood application, then ad-hoc sign the finished bundle.
 set -euo pipefail
-
-# Builds an ad-hoc signed Haven.app:
-#   scripts/bundle-macos.sh            # release build
-#   PROFILE=debug scripts/bundle-macos.sh
-
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROFILE="${PROFILE:-release}"
-BUNDLE_DIR="${ROOT_DIR}/target/bundle/Haven.app"
-MACOS_DIR="${BUNDLE_DIR}/Contents/MacOS"
-
-if [[ "${PROFILE}" == "release" ]]; then
-    cargo build --release -p haven --manifest-path "${ROOT_DIR}/Cargo.toml" "$@"
-else
-    cargo build -p haven --manifest-path "${ROOT_DIR}/Cargo.toml" "$@"
-fi
-
-rm -rf "${BUNDLE_DIR}"
-mkdir -p "${MACOS_DIR}" "${BUNDLE_DIR}/Contents/Resources"
-cp "${ROOT_DIR}/target/${PROFILE}/haven" "${MACOS_DIR}/haven"
-cp "${ROOT_DIR}/assets/Info.plist.template" "${BUNDLE_DIR}/Contents/Info.plist"
-cp "${ROOT_DIR}/assets/AppIcon.icns" "${BUNDLE_DIR}/Contents/Resources/AppIcon.icns"
-chmod +x "${MACOS_DIR}/haven"
-
-# The Mach-O linker leaves local symbols in the executable even with
-# Cargo's strip profile. Keep the development binary intact for profiling.
-if [[ "${PROFILE}" == "release" ]]; then
-    /usr/bin/strip "${MACOS_DIR}/haven"
-fi
-
-if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "${BUNDLE_DIR}"
-    codesign --verify --strict "${BUNDLE_DIR}"
-fi
-
-echo "Built ${BUNDLE_DIR}"
-echo "  open \"${BUNDLE_DIR}\""
+cd "$(dirname "$0")/.."
+profile="${PROFILE:-release}"
+case "$profile" in
+    release) flags=(--release --opt s) ;;
+    debug) flags=(--dev) ;;
+    *) echo 'Set PROFILE to release or debug' >&2; exit 2 ;;
+esac
+mkdir -p "target/$profile" target/bundle
+exe="target/$profile/haven"
+scripts/blood.sh build haven.main "${flags[@]}" -o "$exe" "$@"
+stage="$(mktemp -d target/bundle/.stage.XXXXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Haven.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp -X "$exe" "$app/Contents/MacOS/haven"
+cp -X assets/Info.plist.template "$app/Contents/Info.plist"
+cp -X assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+if [[ "$profile" == release ]]; then /usr/bin/strip "$app/Contents/MacOS/haven"; fi
+codesign --force --sign - "$app"
+codesign --verify --strict --deep "$app"
+if [[ -e target/bundle/Haven.app ]]; then mv target/bundle/Haven.app "$stage/previous"; fi
+mv "$app" target/bundle/Haven.app
+echo "Built $PWD/target/bundle/Haven.app"

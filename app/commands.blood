@@ -1,0 +1,339 @@
+namespace haven
+
+fn Workspace.restore_selection(mut s:Workspace,move paths:Vec<str>) {
+    s.tabs[s.active].selected.clear()
+    if paths.is_empty() { return }
+    let requested: Set<str> = Set.new()
+    for path in paths { let _ = requested.insert(path.clone()) }
+    let n = s.count()
+    for i in 0..s.order.len() {
+        if requested.contains(s.listing.entries[s.order[i].to_u64()].path) {
+            s.tabs[s.active].selected.select(n,i.to_u32(),.Toggle)
+        }
+    }
+}
+
+fn Workspace.refresh(mut s:Workspace,jobs:haven_files.Jobs) {
+    if !s.loading { s.pending = s.selected_paths() }
+    s.load(jobs)
+}
+
+fn Workspace.go(mut s:Workspace,jobs:haven_files.Jobs,path:str) {
+    s.location(path,true)
+    s.pending.clear()
+    s.load(jobs)
+}
+
+fn Workspace.activate(mut s:Workspace,jobs:haven_files.Jobs,a:Action) {
+    s.tabs[s.active].selection = s.selected_paths()
+    match a {
+        .Tab(i) => s.switch(i)
+        .Close(i) => s.close_tab(i)
+        .NewTab => s.add_tab("")
+        .Reopen => s.reopen()
+        .OpenTab => {
+            let paths = s.selected_paths()
+            for path in paths { s.add_tab(path) }
+        }
+        _ => { return }
+    }
+    s.pending = s.tabs[s.active].selection.clone()
+    s.load(jobs)
+}
+
+fn Workspace.peek(mut s:Workspace,jobs:haven_files.Jobs) {
+    s.preview_id += 1
+    s.preview_offset = 0.0
+    s.preview = haven_files.Preview {}
+    s.adjacent = haven_files.Listing {}
+    let t = s.tabs[s.active]
+    if t.selected.count != 1 || (!s.prefs.preview_visible && t.view!=3) { return }
+    let .Some(cursor) = t.selected.cursor else { return }
+    if cursor >= s.count() { return }
+    let entry = s.listing.entries[s.order[cursor.to_u64()].to_u64()]
+    if t.view == 3 && entry.is_navigable() {
+        jobs.submit(.List { id:s.preview_id+1000000000,path:entry.path.clone(),show_hidden:s.prefs.show_hidden })
+    } else {
+        jobs.submit(.Preview { id:s.preview_id,path:entry.path.clone() })
+    }
+}
+
+fn Workspace.select(mut s:Workspace,jobs:haven_files.Jobs,row:u32,mode:hemlock.Select) {
+    let n = s.count()
+    s.tabs[s.active].selected.select(n,row,mode)
+    s.peek(jobs)
+    s.dirty = true
+}
+
+fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
+    s.menu.clear()
+    if field==.Bulk { s.bulk=haven_files.BulkRename {} }
+    s.highlighted = 0
+    s.completions.clear()
+    let t = s.tabs[s.active]
+    let value = match field {
+        .Path => if t.path.is_empty() { s.home.clone() } else { t.path.clone() }
+        .Filter => t.filter.clone()
+        .Rename => {
+            let paths = s.selected_paths()
+            if paths.len()!=1 { return }
+            haven_files.basename(paths[0])
+        }
+        .Bulk => "File #"
+        .Editor => s.prefs.editor_command.clone()
+        .Terminal => s.prefs.terminal_app.clone()
+        .Tags => {
+            let names:Vec<str> = []
+            if t.selected.cursor is .Some(i) && i < s.count() {
+                for tag in s.listing.entries[s.order[i.to_u64()].to_u64()].tags { names.push(tag.name.clone()) }
+            }
+            std.text.join(names,", ")
+        }
+        _ => ""
+    }
+    s.editor = hemlock.Editor.new(value)
+    s.editor.all()
+    if field == .Rename {
+        let ext = std.path.extension(value) ?? ""
+        if !ext.is_empty() && value.len()>ext.len()+1 { s.editor.caret = value.len()-ext.len()-1 }
+    }
+    s.field = field
+    if field == .Path || field == .Search { s.edited(jobs) }
+    s.dirty = true
+}
+
+fn Workspace.edited(mut s:Workspace,jobs:haven_files.Jobs) {
+    s.highlighted = 0
+    s.dirty = true
+    let value = s.editor.text.clone()
+    match s.field {
+        .Filter => {
+            let selected = s.selected_paths()
+            s.tabs[s.active].filter = move value
+            s.tabs[s.active].offset = 0.0
+            s.project()
+            s.restore_selection(move selected)
+            s.peek(jobs)
+        }
+        .Search => {
+            s.completion_id += 1
+            s.matches.clear()
+            jobs.cancel_find()
+            if !value.is_empty() {
+                let root = if s.tabs[s.active].path.is_empty() { s.home.clone() } else { s.tabs[s.active].path.clone() }
+                jobs.submit(.Find { id:s.completion_id,root:move root,query:move value,show_hidden:s.prefs.show_hidden,respect_gitignore:s.prefs.respect_gitignore })
+            }
+        }
+        .Path => {
+            s.completion_id += 1
+            jobs.submit(.Complete { id:s.completion_id,input:move value,cwd:s.tabs[s.active].path.clone(),show_hidden:s.prefs.show_hidden })
+        }
+        .Terminal => { s.prefs.terminal_app = move value; s.changed = true }
+        .Editor => { s.prefs.editor_command = move value; s.changed = true }
+        _ => {}
+    }
+}
+
+fn Workspace.change(mut s:Workspace,jobs:haven_files.Jobs,move op:haven_files.Operation) {
+    s.command_id += 1
+    s.command_dir = s.tabs[s.active].path.clone()
+    s.rename_after = op is .NewFolder(_)
+    jobs.submit(.Change { id:s.command_id,operation:move op })
+}
+
+fn Workspace.open(mut s:Workspace,jobs:haven_files.Jobs) {
+    let t = s.tabs[s.active]
+    let .Some(i) = t.selected.cursor else { return }
+    if i >= s.count() { return }
+    let item = s.listing.entries[s.order[i.to_u64()].to_u64()]
+    let path = item.path.clone()
+    if item.is_navigable() { s.go(jobs,path); return }
+    for file in s.selected_paths() { jobs.submit(.Open { path:file.clone(),mode:"File",app:"" }) }
+}
+
+fn flip(mut items:Vec<str>,path:str) {
+    for i in 0..items.len() {
+        if items[i]==path { let _ = items.remove(i) ?? ""; return }
+    }
+    items.push(path.clone())
+}
+
+fn Workspace.confirm(mut s:Workspace,jobs:haven_files.Jobs) {
+    let value = s.editor.text.clone()
+    let field = s.field
+    s.field = .None
+    s.completions.clear()
+    match field {
+        .Path => {
+            s.resolution += 1
+            jobs.submit(.Resolve { id:s.resolution,input:move value,cwd:s.tabs[s.active].path.clone() })
+        }
+        .Rename => {
+            let paths = s.selected_paths()
+            if paths.len()==1 { s.change(jobs,.Rename { path:paths[0].clone(),name:move value }) }
+        }
+        .Bulk => {
+            let paths = s.selected_paths()
+            if paths.is_empty() { return }
+            s.command_id += 1
+            s.command_dir = s.tabs[s.active].path.clone()
+            s.rename_after = false
+            s.bulk.template = move value
+            jobs.submit(.RenameMany { id:s.command_id,paths:move paths,spec:s.bulk.clone() })
+        }
+        .Tags => {
+            let tags:Vec<haven_files.Tag> = []
+            for part in value.split(",") {
+                let name = part.trim()
+                if name.is_empty() { continue }
+                let color = "None"
+                let known = false
+                for tag in s.prefs.tags { if tag.name == name { color = tag.color.clone(); known = true } }
+                let tag = haven_files.Tag { name:move name,color:move color }
+                if !known { s.prefs.tags.push(tag.clone()); s.changed = true }
+                tags.push(move tag)
+            }
+            let paths = s.selected_paths()
+            s.change(jobs,.Tags { paths:move paths,tags:move tags })
+        }
+        _ => {}
+    }
+}
+
+fn Workspace.move_files(mut s:Workspace,jobs:haven_files.Jobs,move paths:Vec<str>,dest:str,copy:bool) {
+    if paths.is_empty() || dest.is_empty() { return }
+    if copy { s.change(jobs,.Copy { paths:move paths,dest:dest.clone() }) }
+    else { s.change(jobs,.Move { paths:move paths,dest:dest.clone() }) }
+}
+
+fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.native.Window,shift:bool) needs { hemlock.native.Mac } {
+    let at = s.active
+    let dir = s.tabs[at].path.clone()
+    s.menu.clear()
+    s.field = .None
+    s.message = ""
+    s.dirty = true
+    match a {
+        .Idle => {}
+        .Quit => s.quit = true
+        .Drag => hemlock.native.drag(win)
+        .Start => s.go(jobs,"")
+        .Place(i) => { let path = place(i,s.home); s.go(jobs,path) }
+        .Favorite(i) => { let path = s.prefs.sidebar_pins[i].clone(); s.go(jobs,path) }
+        .Pin(i) => {
+            s.resolution += 1
+            jobs.submit(.Resolve { id:s.resolution,input:s.prefs.start_pins[i].clone(),cwd:dir.clone() })
+        }
+        .Drive(i) => { let path = s.volumes[i].mount.clone(); s.go(jobs,path) }
+        .Eject(i) => { if i<s.volumes.len() && s.volumes[i].ejectable { jobs.submit(.Eject(s.volumes[i].mount.clone())) } }
+        .Path(i) => { let path = s.crumbs[i].clone(); s.go(jobs,path) }
+        .Tag(i) => {
+            let tag = s.prefs.tags[i].name.clone()
+            s.location(s.home.clone(),true)
+            s.tabs[at].tag = tag.clone()
+            s.request += 1
+            s.order.clear()
+            s.loading = true
+            jobs.submit(.Tagged { id:s.request,name:move tag })
+        }
+        .Recent(i) => jobs.submit(.Open { path:s.prefs.history[i].path.clone(), mode:"File",app:"" })
+        .Column(i) => {
+            if i.to_u64()>=s.adjacent.entries.len() { return }
+            let path = s.adjacent.entries[i.to_u64()].path.clone()
+            if s.adjacent.entries[i.to_u64()].is_navigable() { s.go(jobs,path) }
+            else { jobs.submit(.Open { path:move path,mode:"File",app:"" }) }
+        }
+        .Parent => { if !dir.is_empty() && dir!="/" { s.go(jobs,haven_files.parent(dir)); s.pending.push(dir.clone()) } }
+        .Back => {
+            let dest = s.tabs[at].past.pop() ?? { return }
+            s.tabs[at].future.push(dir.clone())
+            s.location(dest,false)
+            s.load(jobs)
+        }
+        .Forward => {
+            let dest = s.tabs[at].future.pop() ?? { return }
+            s.tabs[at].past.push(dir.clone())
+            s.location(dest,false)
+            s.load(jobs)
+        }
+        .Refresh => { s.refresh(jobs); jobs.submit(.Volumes) }
+        .NewTab | .Tab(_) | .Close(_) | .Reopen | .OpenTab => s.activate(jobs,a)
+        .Open => s.open(jobs)
+        .Edit(field) => s.edit(jobs,field)
+        .Clear => { s.tabs[at].selected.clear(); s.peek(jobs) }
+        .File(row) => s.select(jobs,row,if shift { .Extend } else { .Only })
+        .SelectAll => { let n = s.count(); s.tabs[at].selected.all(n); s.peek(jobs) }
+        .View(mode) => { s.tabs[at].view=mode; s.tabs[at].offset=0.0; s.preference(); s.peek(jobs) }
+        .Default(mode) => { s.prefs.default_view = view_name(mode); s.changed=true }
+        .Settings => s.settings = true
+        .ToggleSection(i) => { flip(mut s.prefs.collapsed_sections,section_name(i)); s.changed=true }
+        .Sidebar => s.sidebar = !s.sidebar
+        .Smoothing => { s.prefs.font_smoothing = !s.prefs.font_smoothing; s.changed=true }
+        .Ignore => { s.prefs.respect_gitignore = !s.prefs.respect_gitignore; s.changed=true }
+        .Hidden => { s.prefs.show_hidden = !s.prefs.show_hidden; s.changed=true; s.refresh(jobs) }
+        .Preview => { s.prefs.preview_visible = !s.prefs.preview_visible; s.changed=true; s.peek(jobs) }
+        .Icon(delta) => { s.prefs.grid_icon_size=std.num.clamp(s.prefs.grid_icon_size+delta.to_f32(),32.0f32,192.0f32); s.changed=true }
+        .Order(_) | .FoldersFirst => {
+            let paths = s.selected_paths()
+            if a is .Order(i) { s.tabs[at].sort.click(order_key(i),shift) }
+            else { s.tabs[at].sort.folders_first = !s.tabs[at].sort.folders_first }
+            s.preference()
+            s.project()
+            s.restore_selection(move paths)
+        }
+        .Sort => s.menu = [.Order(0),.Order(1),.Order(2),.Order(3),.Order(4),.FoldersFirst,.Sizes]
+        .NewFolder => { if !dir.is_empty() { s.change(jobs,.NewFolder(dir.clone())) } }
+        .Copy | .Cut => {
+            s.clipboard = s.selected_paths()
+            s.cut = a==.Cut
+            if !s.clipboard.is_empty() { hemlock.native.write_paths(s.clipboard) }
+        }
+        .CopyPath => {
+            let paths = s.selected_paths()
+            hemlock.native.write_text(if paths.is_empty() { dir.clone() } else { std.text.join(paths,"\n") })
+        }
+        .Paste => {
+            let paths = hemlock.native.read_paths()
+            let copy = !s.cut || paths != s.clipboard
+            s.move_files(jobs,move paths,dir,copy)
+            s.cut=false
+        }
+        .Duplicate | .Trash => {
+            let paths = s.selected_paths()
+            if paths.is_empty() { return }
+            if a==.Duplicate { s.change(jobs,.Duplicate(move paths)) }
+            else { s.change(jobs,.Trash(move paths)) }
+        }
+        .Undo => {
+            let undo = s.undo.pop() ?? { return }
+            s.change(jobs,.Undo(move undo))
+        }
+        .PinFolder | .PinStart | .RunTerminal | .RunEditor | .Reveal | .Info => {
+            let paths = s.selected_paths()
+            let path = paths.get(0) ?? dir.clone()
+            if path.is_empty() { return }
+            if a==.PinFolder { flip(mut s.prefs.sidebar_pins,path); s.changed=true }
+            else if a==.PinStart { flip(mut s.prefs.start_pins,path); s.changed=true }
+            else if a==.Info { s.message=path.clone() }
+            else {
+                let mode = if a==.RunTerminal { "Terminal" } else if a==.RunEditor { "Editor" } else { "Reveal" }
+                let app = if a==.RunTerminal { s.prefs.terminal_app.clone() } else { s.prefs.editor_command.clone() }
+                jobs.submit(.Open { path:move path,mode:move mode,app:move app })
+            }
+        }
+        .Complete(i) => {
+            if i<s.completions.len() {
+                s.field=.Path
+                s.editor=hemlock.Editor.new(s.completions[i].replacement)
+                s.edited(jobs)
+            }
+        }
+        .Sizes => {
+            for entry in s.listing.entries {
+                if entry.is_dir { jobs.submit(.Size { id:s.request,path:entry.path.clone() }) }
+            }
+        }
+        .Viewer(enable) => confirm_default(win,enable)
+        _ => {}
+    }
+}

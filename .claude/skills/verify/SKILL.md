@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Validate a Haven change end to end with the 3-tier check from AGENTS.md (unit tests, gpui integration tests and a release build, then visual and interactive checks in the real app), and post the results on the PR. Use it for /verify, when validating a PR or branch, or when checking that a feature (drive eject, drag and drop, Settings, font rendering, hover and layout, list columns) works in the running app. Includes per-feature runbooks under references/.
+description: Validate a Haven change end to end with the 3-tier check from AGENTS.md (unit tests, Hemlock integration tests and a release build, then visual and interactive checks in the real app), and post the results on the PR. Use it for /verify, when validating a PR or branch, or when checking that a feature (drive eject, drag and drop, Settings, font rendering, hover and layout, list columns) works in the running app. Includes per-feature runbooks under references/.
 ---
 
 # Verify a Haven change
@@ -28,21 +28,18 @@ including failures, with evidence (test output, screenshots, measurements).
 ## 1. Tier 1: unit tests
 
 ```bash
-cargo test --workspace
+scripts/blood.sh test
 ```
 
 All suites must pass. Check the PR adds or extends tests for the logic it
-changes (mostly `haven-core`). A test that fails once and passes on rerun is
+changes (mostly `files/`). A test that fails once and passes on rerun is
 still a finding: name it in the report, and fix it if the PR touched it.
 
 ## 2. Tier 2: integration and build
 
-- gpui view tests (`#[gpui::test]`, `TestAppContext` / `VisualTestContext`)
-  cover the view state the change touches. They live next to the code, for
-  example `crates/haven/src/workspace.rs` `mod tests`.
-- `cargo build --release` succeeds.
-- `cargo fmt --all --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+- Hemlock input and view tests in `app/` cover the changed behavior. Prefer real event sequences and synthetic data with isolated state.
+- `scripts/bundle-macos.sh` builds and verifies the signed release.
+- `scripts/blood.sh check` and `scripts/blood.sh lint` pass.
 
 ## 3. Tier 3: the real app
 
@@ -94,7 +91,7 @@ rule above applies to it too.
 
 ### Driving the app
 
-Keyboard input only reaches gpui when Haven is the key window, which needs
+Keyboard input only reaches Hemlock when Haven is the key window, which needs
 full-screen control. Only do this when the screen is free (see the ground
 rules), then release control as soon as you're done. Walk the feature's
 runbook, then the regression checklist in AGENTS.md.

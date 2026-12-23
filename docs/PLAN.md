@@ -1,3 +1,5 @@
+> Historical design brief. See [Native Haven](HEMLOCK.md) and [the build guide](../README.md) for the current implementation.
+
 # Haven — a GPUI file manager to replace Finder
 
 ## Context

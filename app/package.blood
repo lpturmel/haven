@@ -1,0 +1,13 @@
+Package {
+    name: "haven"
+    version: "0.2.0"
+    ffi: Ffi { symbols: [] }
+    entry: "haven.main"
+    deps: [
+        Dep { name: "hemlock", source: .Path { path: "../target/hemlock/core" }, allow_ffi: true }
+        Dep { name: "hemlock.ink", source: .Path { path: "../target/hemlock/ink" }, allow_ffi: true }
+        Dep { name: "hemlock.native", source: .Path { path: "../target/hemlock/native" }, allow_ffi: true }
+        Dep { name: "haven_views", source: .Path { path: "../plans" } }
+        Dep { name: "haven_files", source: .Path { path: "../files" }, allow_ffi: true }
+    ]
+}

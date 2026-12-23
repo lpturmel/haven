@@ -32,7 +32,7 @@
     ".claude/settings.json"
   ],
   "surfaces": {
-    "ui": "Changes anything the user sees or interacts with in the GPUI app: views, layout, colors, fonts, sidebar, path bar, menus, context menus, keyboard shortcuts, drag and drop, dialogs or the Settings window."
+    "ui": "Changes anything the user sees or interacts with in the Hemlock app: views, layout, colors, fonts, sidebar, path bar, menus, context menus, keyboard shortcuts, drag and drop, dialogs or the Settings window."
   },
   "models": {
     "aliases": {

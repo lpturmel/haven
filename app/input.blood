@@ -1,0 +1,275 @@
+namespace haven
+
+fn shortcut(e:hemlock.native.Event,active:u64,n:u64) -> Action {
+    if e.kind == 102 { return match e.key { 1 => .Viewer(true), 2 => .Viewer(false), 3 => .Sizes, _ => .Idle } }
+    let k = e.key
+    if e.control && k==17 { return if e.command { .PinFolder } else { .Edit(.Tags) } }
+    if k==120 || (k==36 && e.shift) { return .Edit(.Rename) }
+    if !e.command {
+        return match k { 49 => .Preview, 36 | 76 => .Open, 51 => .Parent, _ => .Idle }
+    }
+    if e.option {
+        return match k {
+            18 => .View(1), 19 => .View(2), 20 => .View(3), 35 => .Preview, 1 => .Sidebar
+            17 => .RunTerminal, 14 => .RunEditor, 123 => .Back, 124 => .Forward
+            _ => .Idle
+        }
+    }
+    if e.shift {
+        return match k {
+            45 => .NewFolder, 17 => .Reopen, 47 => .Hidden, 15 => .Edit(.Bulk),
+            8 => .CopyPath, 1 => .Start, 4 => .Place(7), 2 => .Place(0), 3 => .Place(1)
+            33 => .Tab(if active==0 { n-1 } else { active-1 })
+            30 => .Tab((active+1)%n)
+            _ => .Idle
+        }
+    }
+    for i in 0..9 {
+        if k==[18u32,19,20,21,23,22,26,28,25][i] { return .Tab(if i==8 { n-1 } else { i }) }
+    }
+    match k {
+        0 => .SelectAll, 17 => .NewTab, 13 => .Close(active), 12 => .Quit, 37 => .Edit(.Path)
+        3 => .Edit(.Filter), 40 => .Edit(.Palette), 35 => .Edit(.Search), 43 => .Settings
+        33 => .Back, 30 => .Forward, 126 => .Parent, 125 | 31 => .Open, 36 => .OpenTab
+        15 => .Refresh, 8 => .Copy, 7 => .Cut, 9 => .Paste, 6 => .Undo, 51 => .Trash
+        2 => .Duplicate, 34 => .Info, 14 => .Eject(std.u64.MAX)
+        _ => .Idle
+    }
+}
+
+fn Workspace.dismiss(mut s:Workspace,jobs:haven_files.Jobs) {
+    if s.field == .Search { jobs.cancel_find(); s.matches.clear() }
+    if s.field == .Filter {
+        s.editor = hemlock.Editor {}
+        s.edited(jobs)
+    }
+    s.message = ""
+    s.menu.clear()
+    s.completions.clear()
+    s.field = .None
+    s.dirty = true
+}
+
+fn Workspace.type_key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,win:hemlock.native.Window) needs { hemlock.native.Mac } {
+    let k = e.key
+    s.dirty = true
+    let count = s.choices()
+    if k==53 { s.dismiss(jobs); return }
+    if k==125 || k==126 {
+        if count==0 { return }
+        s.highlighted = if k==125 { (s.highlighted+1)%count } else { (s.highlighted+count-1)%count }
+        return
+    }
+    if k==36 || k==76 {
+        if !s.menu.is_empty() || s.field==.Palette || s.field==.Search { s.choose(jobs,s.highlighted,win) }
+        else if s.field==.Path && s.highlighted>0 { s.choose(jobs,s.highlighted,win); s.confirm(jobs) }
+        else { s.confirm(jobs) }
+        return
+    }
+    if k==48 {
+        if s.field==.Path {
+            if haven_files.tab_completion(s.editor.text,s.completions) is .Some(value) {
+                s.editor=hemlock.Editor.new(value)
+                s.edited(jobs)
+            }
+        } else if s.field==.Terminal { s.edit(jobs,.Editor) }
+        else if s.field==.Editor { s.edit(jobs,.Terminal) }
+        return
+    }
+    if e.command && k==0 { s.editor.all(); return }
+    if e.command && (k==8 || k==7) {
+        if s.editor.caret != s.editor.anchor {
+            hemlock.native.write_text(s.editor.selected())
+            if k==7 { s.editor.insert(""); s.edited(jobs) }
+        }
+        return
+    }
+    if k==123 || k==124 || k==115 || k==119 {
+        if e.command || k==115 || k==119 {
+            let end = s.editor.text.len()
+            s.editor.seek(if k==123 || k==115 { 0 } else { end },e.shift)
+        } else { s.editor.step(if k==123 { -1 } else { 1 },e.shift) }
+        return
+    }
+    if e.command && k==9 { s.editor.insert(hemlock.native.read_text()) }
+    else if k==51 || k==117 { s.editor.erase(k==51) }
+    else if !e.command && !e.control && !e.text.is_empty() && e.text.byte(0)>=32 { s.editor.insert(e.text) }
+    else { return }
+    s.edited(jobs)
+}
+
+fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,win:hemlock.native.Window,settings:bool) needs { hemlock.native.Mac } {
+    let k = e.key
+    if e.command && k==12 { s.quit=true; return }
+    if settings && (k==53 || (e.command && k==13)) { s.settings=false; s.dirty=true; return }
+    if s.field!=.None || !s.menu.is_empty() {
+        if !e.command || k==0 || k==7 || k==8 || k==9 || k==123 || k==124 {
+            s.type_key(jobs,e,win)
+            return
+        }
+    }
+    if settings { return }
+    if k==53 { s.dismiss(jobs); return }
+    if !e.command && (k>=123 && k<=126 || k==115 || k==119 || k==116 || k==121) {
+        let t = s.tabs[s.active]
+        if t.view==3 && (k==123 || k==124) {
+            s.action(jobs,if k==123 { .Parent } else { .Open },win,false)
+            return
+        }
+        let cols = if t.view==2 { s.grid_cols } else { 1u32 }
+        let height = if t.view==2 { s.prefs.grid_icon_size+52.0 } else if t.view==3 { 24.0f32 } else { 26.0f32 }
+        let page = std.num.max(1i64,(s.rows_height/height).to_i64())
+        let direction = if k==123 || k==126 || k==116 { -1i64 } else { 1i64 }
+        let motion: hemlock.Navigation = match k {
+            115 => .First
+            119 => .Last
+            116 | 121 => .Rows { delta:page*direction,columns:cols }
+            123 | 124 => .Items(direction)
+            _ => .Rows { delta:direction,columns:cols }
+        }
+        let n = s.count()
+        s.tabs[s.active].selected.step(n,motion,e.shift)
+        s.reveal_row()
+        s.peek(jobs)
+        s.dirty=true
+        return
+    }
+    let a = shortcut(e,s.active,s.tabs.len())
+    if a==.Eject(std.u64.MAX) {
+        let dir = s.tabs[s.active].path
+        for disk in s.volumes {
+            if disk.ejectable && (dir==disk.mount || dir.starts_with("${disk.mount}/")) {
+                jobs.submit(.Eject(disk.mount.clone()))
+                break
+            }
+        }
+    } else if a!=.Idle { s.action(jobs,a,win,e.shift) }
+    else if !e.command && !e.control && !e.text.is_empty() && e.text.byte(0)>=32 {
+        s.edit(jobs,.Filter)
+        s.editor.insert(e.text)
+        s.edited(jobs)
+    }
+}
+
+fn Workspace.destination(s:Workspace,action:Action) -> str {
+    match action {
+        .File(i) => {
+            if i<s.count() {
+                let entry = s.listing.entries[s.order[i.to_u64()].to_u64()]
+                if entry.is_navigable() { return entry.path.clone() }
+            }
+        }
+        .Favorite(i) => { return s.prefs.sidebar_pins[i].clone() }
+        .Place(i) => { return place(i,s.home) }
+        .Drive(i) => { return s.volumes[i].mount.clone() }
+        .Tab(i) => { return s.tabs[i].path.clone() }
+        .Path(i) => { return s.crumbs[i].clone() }
+        .Column(i) => { if i<s.adjacent.entries.len().to_u32() { return s.adjacent.entries[i.to_u64()].path.clone() } }
+        _ => {}
+    }
+    s.tabs[s.active].path.clone()
+}
+
+fn wheel(mut s:Workspace,v:Surface,scroll:u64,e:hemlock.native.Event,settings:bool) {
+    let dy=e.dy.to_f32()
+    if settings { s.settings_offset=std.num.clamp(s.settings_offset-dy,0.0f32,172.0f32) }
+    else if scroll==3 {
+        let count=s.tabs.len().to_f32()
+        let delta = if e.dx!=0.0 { e.dx.to_f32() } else { dy }
+        let limit = std.num.min(0.0f32,s.strip_view-count*104.0+4.0)
+        s.strip_offset=std.num.clamp(s.strip_offset+delta,limit,0.0f32)
+        s.reveal=false
+    } else if scroll==2 {
+        let items = s.volumes.len()+s.prefs.sidebar_pins.len()+s.prefs.tags.len()
+        let max = 484.0+items.to_f32()*29.0-v.height
+        s.rail_offset=std.num.clamp(s.rail_offset-dy,0.0f32,std.num.max(0.0f32,max))
+    } else if scroll==4 {
+        let extent = std.num.max(s.preview.lines.len().to_f32()*17.0+228.0,s.adjacent.entries.len().to_f32()*24.0+110.0)
+        s.preview_offset=std.num.clamp(s.preview_offset-dy,0.0f32,std.num.max(0.0f32,extent-v.height))
+    } else {
+        let current = s.tabs[s.active].offset
+        let limit = if s.tabs[s.active].path.is_empty() { std.num.max(0.0f32,510.0+s.prefs.history.len().to_f32()*30.0-v.height) } else { s.max_scroll() }
+        s.tabs[s.active].offset=std.num.clamp(current-dy,0.0f32,limit)
+    }
+    s.dirty=true
+}
+
+fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_files.Jobs, event:hemlock.native.Event, settings:bool) needs { hemlock.native.Mac } {
+    let e=event
+    let x=e.x.to_f32()
+    let y=e.y.to_f32()
+    let route=v.tree.route(x,y)
+    let a=v.actions.get(route.target) ?? Action.Idle
+    if e.kind==100 {
+        for path in e.paths { s.add_tab(path) }
+        s.load(jobs)
+        return
+    }
+    if e.kind==101 {
+        if x<s.prefs.sidebar_width && s.sidebar {
+            for path in e.paths { if !s.prefs.sidebar_pins.contains(path) { s.prefs.sidebar_pins.push(path.clone()) } }
+            s.changed=true
+            s.dirty=true
+        } else if s.tabs[s.active].path.is_empty() && a==.Clear {
+            for path in e.paths { if !s.prefs.start_pins.contains(path) { s.prefs.start_pins.push(path.clone()) } }
+            s.changed=true
+            s.dirty=true
+        } else {
+            let dest=s.destination(a)
+            s.move_files(jobs,e.paths.clone(),dest,e.option)
+        }
+        return
+    }
+    if e.kind==10 || e.kind==102 { s.key(jobs,e,win,settings); return }
+    if e.kind==22 { wheel(mut s,v,route.scroll,e,settings); return }
+    if e.kind==5 {
+        if v.hover!=a { v.hover=a; s.dirty=true }
+        return
+    }
+    if e.kind==6 {
+        if s.drag==.SplitSidebar {
+            s.prefs.sidebar_width=std.num.clamp(x,160.0f32,400.0f32)
+            s.dirty=true
+            s.changed=true
+        } else if s.drag==.SplitPreview {
+            s.prefs.preview_width=std.num.clamp(v.width-x-9.0,220.0f32,700.0f32)
+            s.dirty=true
+            s.changed=true
+        } else if s.drag is .File(_) && ((x-s.mx)*(x-s.mx)+(y-s.my)*(y-s.my)>16.0) {
+            let paths=s.selected_paths()
+            if !paths.is_empty() { let _ = hemlock.native.drag_files(win,paths) }
+            s.drag=.Idle
+        }
+        return
+    }
+    if e.kind==2 || e.kind==4 { s.drag=.Idle; return }
+    if e.kind==25 && a is .Tab(i) { s.activate(jobs,.Close(i)); return }
+    if e.kind!=1 && e.kind!=3 { return }
+    s.mx=x
+    s.my=y
+    s.drag=a
+    if a is .Pick(i) { if modal(s.field) && s.choices()==0 { s.confirm(jobs); s.dirty=true } else { s.choose(jobs,i,win) }; return }
+    if !s.menu.is_empty() || modal(s.field) { s.dismiss(jobs); return }
+    if e.kind==3 || e.control {
+        if a is .File(i) && !s.tabs[s.active].selected.has(i) { s.select(jobs,i,.Only) }
+        s.context(a)
+        return
+    }
+    if a is .File(i) {
+        s.field=.None
+        if e.clicks==2 { s.open(jobs); return }
+        if !s.tabs[s.active].selected.has(i) || s.tabs[s.active].selected.count<2 || e.command || e.shift {
+            s.select(jobs,i,if e.shift { .Extend } else if e.command { .Toggle } else { .Only })
+        }
+        return
+    }
+    s.action(jobs,a,win,e.shift)
+}
+
+test "application shortcuts distinguish editing, settings, view selection and tabs" {
+    assert shortcut(hemlock.native.Event { key:18, command:true, option:true },0,2)==.View(1)
+    assert shortcut(hemlock.native.Event { key:37, command:true },0,2)==.Edit(.Path)
+    assert shortcut(hemlock.native.Event { key:43, command:true },0,2)==.Settings
+    assert shortcut(hemlock.native.Event { key:33, command:true, shift:true },0,2)==.Tab(1)
+    assert shortcut(hemlock.native.Event { key:36, shift:true },0,2)==.Edit(.Rename)
+}

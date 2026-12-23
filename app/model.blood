@@ -1,0 +1,350 @@
+namespace haven
+
+@derive(Copy, Eq)
+enum Field {
+    None
+    Filter
+    Path
+    Palette
+    Search
+    Rename
+    Folder
+    Tags
+    Bulk
+    Terminal
+    Editor
+}
+
+@derive(Copy, Eq)
+enum Action {
+    Idle
+    Clear
+    Drag
+    Back
+    Forward
+    Parent
+    Refresh
+    Start
+    File(u32)
+    Column(u32)
+    Path(u64)
+    Favorite(u64)
+    Place(u64)
+    Drive(u64)
+    Tag(u64)
+    Pin(u64)
+    Recent(u64)
+    Sidebar
+    Preview
+    SplitSidebar
+    SplitPreview
+    Edit(Field)
+    View(u32)
+    Order(u64)
+    Sort
+    ToggleSection(u64)
+    Tab(u64)
+    Close(u64)
+    NewTab
+    Reopen
+    Settings
+    Default(u32)
+    Hidden
+    Ignore
+    Smoothing
+    Icon(i32)
+    Open
+    Copy
+    Cut
+    Paste
+    CopyPath
+    Trash
+    Undo
+    Duplicate
+    Reveal
+    PinFolder
+    RunTerminal
+    RunEditor
+    SelectAll
+    Quit
+    Complete(u64)
+    NewFolder
+    Eject(u64)
+    Sizes
+    Viewer(bool)
+    FoldersFirst
+    PinStart
+    Pick(u64)
+    Info
+    OpenTab
+}
+
+struct Tab {
+    path: str = ""
+    past: Vec<str> = []
+    future: Vec<str> = []
+    view: u32 = 1
+    sort: haven_files.SortSpec = haven_files.SortSpec {}
+    filter: str = ""
+    offset: f32 = 0.0
+    tag: str = ""
+    selection: Vec<str> = []
+    selected: hemlock.Selection = hemlock.Selection {}
+}
+
+priv fn view_name(code: u32) -> str {
+    match code { 2 => "Grid", 3 => "Columns", _ => "List" }
+}
+
+priv fn view_code(name: str) -> u32 {
+    match name { "Grid" => 2, "Columns" => 3, _ => 1 }
+}
+
+priv fn folder(path: str, prefs: haven_files.AppState) -> Tab {
+    if prefs.folder_prefs.get_view(path) is .Some(p) {
+        return Tab { path: path.clone(), view: view_code(p.view), sort: p.sort.clone() }
+    }
+    Tab { path: path.clone(), view: view_code(prefs.default_view), sort: prefs.default_sort.clone() }
+}
+
+fn Tab.title(t: Tab) -> str {
+    if t.path.is_empty() { "Home" }
+    else if t.path == "/" { "Macintosh HD" }
+    else { haven_files.basename(t.path) }
+}
+
+struct Workspace {
+    prefs: haven_files.AppState = haven_files.AppState {}
+    home: str = ""
+    tabs: Vec<Tab> = []
+    closed: Vec<Tab> = []
+    active: u64 = 0
+    volumes: Vec<haven_files.Volume> = []
+    crumbs: Vec<str> = []
+    listing: haven_files.Listing = haven_files.Listing {}
+    order: Vec<u32> = []
+    request: u64 = 0
+    loading: bool = false
+    dirty: bool = true
+    changed: bool = false
+    sidebar: bool = true
+    settings: bool = false
+    quit: bool = false
+    strip_offset: f32 = 0.0
+    strip_view: f32 = 0.0
+    reveal: bool = true
+    rail_offset: f32 = 0.0
+    settings_offset: f32 = 0.0
+    grid_cols: u32 = 1
+    rows_height: f32 = 600.0
+    preview_offset: f32 = 0.0
+    field: Field = .None
+    editor: hemlock.Editor = hemlock.Editor {}
+    menu: Vec<Action> = []
+    mx: f32 = 0.0
+    my: f32 = 0.0
+    highlighted: u64 = 0
+    message: str = ""
+    drag: Action = .Idle
+    completions: Vec<haven_files.Candidate> = []
+    completion_id: u64 = 0
+    bulk: haven_files.BulkRename = haven_files.BulkRename {}
+    undo: Vec<haven_files.Undo> = []
+    pending: Vec<str> = []
+    rename_after: bool = false
+    matches:Vec<haven_files.FuzzyMatch> = []
+    command_id: u64 = 0
+    resolution: u64 = 0
+    sizes: Map<str,u64> = Map.new()
+    command_dir: str = ""
+    clipboard: Vec<str> = []
+    cut: bool = false
+    preview: haven_files.Preview = haven_files.Preview {}
+    preview_id: u64 = 0
+    adjacent: haven_files.Listing = haven_files.Listing {}
+    preview_path: str = ""
+}
+
+fn restore(move prefs: haven_files.AppState, home: str, args: [str]) -> Workspace {
+    let tabs: Vec<Tab> = []
+    for path in args {
+        if !path.starts_with("-") { tabs.push(folder(path, prefs)) }
+    }
+    if tabs.is_empty() {
+        for path in prefs.session.tabs { tabs.push(folder(path ?? "", prefs)) }
+    }
+    if tabs.is_empty() { tabs.push(folder("", prefs)) }
+    let active = std.num.min(prefs.session.active, tabs.len() - 1)
+    Workspace { prefs: move prefs, tabs: move tabs, active, home: home.clone() }
+}
+
+fn Workspace.snapshot(mut s: Workspace) {
+    let state = haven_files.Session { active: s.active }
+    for t in s.tabs {
+        state.tabs.push(if t.path.is_empty() { .None } else { .Some(t.path.clone()) })
+    }
+    s.prefs.session = move state
+}
+
+fn Workspace.preference(mut s: Workspace) {
+    let t = s.tabs[s.active]
+    if t.path.is_empty() { return }
+    s.prefs.folder_prefs.insert(t.path.clone(), haven_files.FolderPrefs { view: view_name(t.view), sort: t.sort.clone() })
+    s.changed = true
+}
+
+fn Workspace.reset_ui(mut s: Workspace) {
+    s.field = .None
+    s.menu.clear()
+    s.completions.clear()
+    s.preview = haven_files.Preview {}
+    s.preview_path = ""
+    s.message = ""
+    s.reveal = true
+    s.dirty = true
+}
+
+fn Workspace.location(mut s: Workspace, dest: str, remember: bool) {
+    let old = s.tabs[s.active].path.clone()
+    if remember && old != dest {
+        s.tabs[s.active].past.push(move old)
+        s.tabs[s.active].future.clear()
+    }
+    let next = folder(dest, s.prefs)
+    s.tabs[s.active].view = next.view
+    s.tabs[s.active].sort = move next.sort
+    s.tabs[s.active].path = dest.clone()
+    s.tabs[s.active].filter = ""
+    s.tabs[s.active].tag = ""
+    s.tabs[s.active].selection.clear()
+    s.tabs[s.active].offset = 0.0
+    s.tabs[s.active].selected.clear()
+    s.changed = true
+    s.reset_ui()
+}
+
+fn Workspace.switch(mut s: Workspace, index: u64) {
+    if index >= s.tabs.len() { return }
+    s.active = index
+    s.changed = true
+    s.reset_ui()
+}
+
+fn Workspace.add_tab(mut s: Workspace, path: str) {
+    let tab = folder(path, s.prefs)
+    s.tabs.push(move tab)
+    let i = s.tabs.len() - 1
+    s.switch(i)
+}
+
+fn Workspace.close_tab(mut s: Workspace, index: u64) {
+    if index >= s.tabs.len() { return }
+    if s.tabs.len() == 1 { s.quit = true; return }
+    let tab = s.tabs.remove(index) ?? { return }
+    s.closed.push(move tab)
+    let dest = if index < s.active { s.active - 1 } else { std.num.min(s.active, s.tabs.len() - 1) }
+    s.switch(dest)
+}
+
+fn Workspace.reopen(mut s: Workspace) {
+    let tab = s.closed.pop() ?? { return }
+    s.tabs.push(move tab)
+    let last = s.tabs.len() - 1
+    s.switch(last)
+}
+
+fn breadcrumbs(path: str) -> Vec<str> {
+    let list: Vec<str> = []
+    if path.is_empty() { return list }
+    list.push("/")
+    let current = ""
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        current.push("/")
+        current.push(part)
+        list.push(current.clone())
+    }
+    move list
+}
+
+fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
+    s.request += 1
+    let path = s.tabs[s.active].path.clone()
+    s.crumbs = breadcrumbs(path)
+    s.order.clear()
+    s.sizes = Map.new()
+    s.listing = haven_files.Listing {}
+    s.loading = !path.is_empty()
+    if s.loading {
+        jobs.submit(.List { id: s.request, path: move path, show_hidden: s.prefs.show_hidden })
+    }
+    s.dirty = true
+}
+
+fn Workspace.project(mut s: Workspace) {
+    let t = s.tabs[s.active]
+    s.order = haven_files.project(s.listing.entries, t.sort, t.filter)
+    s.dirty = true
+}
+
+fn Workspace.count(s: Workspace) -> u32 { s.order.len().to_u32() }
+
+fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing) {
+    if id != s.request { return }
+    s.listing = move listing
+    s.loading = false
+    s.project()
+    s.restore_selection(s.pending.clone())
+    s.pending.clear()
+}
+
+fn Workspace.selected_paths(s: Workspace) -> Vec<str> {
+    let result: Vec<str> = []
+    let select = s.tabs[s.active].selected
+    if select.count == 0 { return result }
+    for i in 0..s.order.len() {
+        if select.has(i.to_u32()) {
+            result.push(s.listing.entries[s.order[i].to_u64()].path.clone())
+        }
+    }
+    move result
+}
+
+fn Workspace.max_scroll(s: Workspace) -> f32 {
+    let n = s.order.len()
+    let cols = std.num.max(1u64, s.grid_cols.to_u64())
+    let height = match s.tabs[s.active].view {
+        2 => ((n + cols - 1) / cols).to_f32() * (s.prefs.grid_icon_size + 52.0) + 8.0
+        3 => n.to_f32() * 24.0 + 16.0
+        _ => n.to_f32() * 26.0 + 16.0
+    }
+    std.num.max(0.0f32, height - s.rows_height)
+}
+
+fn Workspace.reveal_row(mut s: Workspace) {
+    let .Some(i) = s.tabs[s.active].selected.cursor else { return }
+    let view = s.tabs[s.active].view
+    let cols = if view == 2 { std.num.max(s.grid_cols, 1u32) } else { 1u32 }
+    let row = match view { 2 => s.prefs.grid_icon_size + 52.0, 3 => 24.0f32, _ => 26.0f32 }
+    let y = (i / cols).to_f32() * row
+    let scroll = s.tabs[s.active].offset
+    let next = if y < scroll { y } else { std.num.max(scroll, y + row + 10.0 - s.rows_height) }
+    s.tabs[s.active].offset = std.num.min(s.max_scroll(), next)
+}
+
+test "tab history and active location round trip the saved session" {
+    let s = restore(haven_files.AppState {}, "/Users/test", ["/a", "/b"])
+    s.switch(1)
+    s.location("/b/c", true)
+    s.close_tab(0)
+    assert s.tabs[0].past[0] == "/b"
+    s.reopen()
+    s.snapshot()
+    assert s.active == 1 && s.tabs.len() == 2
+    assert s.prefs.session.tabs[1] == .Some("/a")
+}
+
+test "the root crumb stays unique and paths keep their complete destinations" {
+    let items = breadcrumbs("/one/two three/")
+    assert items.len() == 3 && items[0] == "/" && items[2] == "/one/two three"
+}

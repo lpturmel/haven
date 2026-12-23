@@ -1,0 +1,268 @@
+namespace haven
+
+priv const TEXT: u32 = 0xececf1ff
+priv const MUTED: u32 = 0x9a9aa5ff
+priv const FAINT: u32 = 0x6b6b75ff
+priv const BLUE: u32 = 0x4da3ffff
+priv const ACTIVE: u32 = 0xffffff17
+priv const CARD: u32 = 0x1c1c1fff
+priv const POP: u32 = 0x26262bff
+priv const DIM: u32 = 0xffffff9e
+priv const RULE: u32 = 0xffffff12
+priv const HOVER: u32 = 0xffffff0d
+priv const SEL: u32 = 0x0a84ff40
+priv const FIELD: u32 = 0x141417ff
+
+struct Surface {
+    tree: hemlock.Elements = hemlock.Elements {}
+    actions: Vec<Action> = []
+    hover: Action = .Idle
+    width: f32 = 0.0
+    height: f32 = 0.0
+}
+
+fn Surface.begin(mut v: Surface, w: f32, h: f32) {
+    v.width = w
+    v.height = h
+    v.tree.begin(w, h)
+    v.actions.clear()
+    v.actions.push(.Idle)
+}
+
+fn Surface.hit(mut v: Surface, a: Action, x: f32, y: f32, w: f32, h: f32) {
+    let id = v.actions.len()
+    v.actions.push(a)
+    v.tree.add(hemlock.Element { bounds: hemlock.Rect.xywh(x,y,w,h), id, focusable: a is .Edit(_) })
+}
+
+fn Surface.scroll(mut v: Surface, id: u64, x: f32, y: f32, w: f32, h: f32) {
+    v.tree.add(hemlock.Element { bounds: hemlock.Rect.xywh(x,y,w,h), scroll: id })
+}
+
+fn Surface.button(mut v: Surface, c: hemlock.ink.Canvas, a: Action, x: f32, y: f32, w: f32, h: f32, r: f32, bg: u32) needs { hemlock.ink.Graphics } {
+    v.hit(a,x,y,w,h)
+    if bg != 0 { c.panel(x,y,w,h,r,bg,0) }
+    else if a == v.hover && a != .Idle { c.panel(x,y,w,h,r,HOVER,0) }
+}
+
+fn glyph(c: hemlock.ink.Canvas, name: str, x: f32, cy: f32, size: u32, color: u32) needs { hemlock.ink.Graphics } {
+    let px = (size.to_f64() * c.scale).to_u32()
+    let hex = mask(name, px)
+    if !hex.is_empty() { c.mask(hex, x, cy - size.to_f32() * 0.5, px, color) }
+}
+
+fn panel(c: hemlock.ink.Canvas, x:f32, y:f32, w:f32, h:f32, r:f32, bg:u32, line:u32) needs { hemlock.ink.Graphics } {
+    c.panel(x,y,w,h,r,bg,line)
+}
+
+fn right(c: hemlock.ink.Canvas, label:str, x:f32, y:f32, w:f32, size:f32, weight:u32, color:u32) needs { hemlock.ink.Graphics } {
+    c.text(label,(x-std.num.min(c.measure(label,size,weight).ceil(),w)).round(),y,w,size,weight,color)
+}
+
+fn center(c: hemlock.ink.Canvas, label:str, x:f32, y:f32, w:f32, size:f32, weight:u32, color:u32) needs { hemlock.ink.Graphics } {
+    c.text(label,(x-std.num.min(c.measure(label,size,weight).ceil(),w)*0.5).round(),y,w,size,weight,color)
+}
+
+fn tag_color(tag: str) -> u32 {
+    match tag {
+        "Red" => 0xff453aff
+        "Orange" => 0xff9f0aff
+        "Yellow" => 0xffd60aff
+        "Green" => 0x32d74bff
+        "Blue" => 0x0a84ffff
+        "Purple" => 0xbf5af2ff
+        "Gray" => 0x98989dff
+        _ => 0
+    }
+}
+
+fn place_name(i:u64) -> str {
+    ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Applications", "Home"][i].clone()
+}
+
+fn place(i:u64, home:str) -> str {
+    if i == 7 { return home.clone() }
+    if i == 6 { return "/Applications" }
+    haven_files.join(home,place_name(i))
+}
+
+fn section_name(i:u64) -> str { ["Pinned", "Your Files", "Drives", "Tags"][i].clone() }
+
+fn rail_row(mut v:Surface, c:hemlock.ink.Canvas, a:Action, label:str, icon:str, color:u32, y:f32, width:f32, on:bool) needs { hemlock.ink.Graphics } {
+    if y < -14.0 || y > v.height + 14.0 { return }
+    v.button(c,a,10.0,y-14.0,width-20.0,28.0,6.0,if on { ACTIVE } else { 0 })
+    if icon.is_empty() { c.panel(21.0,y-4.0,9.0,9.0,4.5,color,0) }
+    else { glyph(c,icon,18.0,y,15,if on { BLUE } else { 0xffffffb8 }) }
+    c.text(label,41.0,y,width-60.0,13.0,400,TEXT)
+}
+
+fn sidebar(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, w:f32) needs { hemlock.ink.Graphics } {
+    let path = s.tabs[s.active].path
+    c.fill(0.0,0.0,w,v.height,0.0,0x13131659)
+    v.hit(.Drag,0.0,0.0,w,45.0)
+    v.hit(.SplitSidebar,w,0.0,4.0,v.height)
+    v.scroll(2,0.0,45.0,w,v.height)
+    c.clip(0.0,45.0,w,v.height)
+    v.tree.push_clip(hemlock.Rect.xywh(0.0,45.0,w,v.height))
+    let y = 60.0f32 - s.rail_offset
+    rail_row(mut v,c,.Start,"Home","house",0,y,w,path.is_empty())
+    y += 35.0
+    for group in 0..4 {
+        if group==3 { y += 1.0 }
+        let heading = section_name(group)
+        let collapsed = s.prefs.collapsed_sections.contains(heading)
+        c.text(heading,18.0,y,w-40.0,11.0,600,DIM)
+        v.hit(.ToggleSection(group),10.0,y-12.0,w-20.0,24.0)
+        if collapsed || v.hover == .ToggleSection(group) {
+            glyph(c,if collapsed { "chevron-right" } else { "chevron-down" },w-30.0,y,12,DIM)
+        }
+        if collapsed { y += 34.0; continue }
+        y += 27.0
+        if group == 0 {
+            if s.prefs.sidebar_pins.is_empty() {
+                c.text("Drop folders here to pin",18.0,y,w-28.0,11.0,400,DIM)
+                y += 28.0
+            } else {
+                for i in 0..s.prefs.sidebar_pins.len() {
+                    let pin = s.prefs.sidebar_pins[i]
+                    rail_row(mut v,c,.Favorite(i),haven_files.basename(pin),"folder",0,y,w,pin == path)
+                    y += 29.0
+                }
+            }
+        } else if group == 1 {
+            y += 1.0
+            for i in 0..8 {
+                let icon = ["monitor","file-text","download","image","video","music","app-window","house"][i]
+                rail_row(mut v,c,.Place(i),place_name(i),icon,0,y,w,place(i,s.home)==path)
+                y += 29.0
+            }
+            y -= 1.0
+        } else if group == 2 {
+            y += 1.0
+            for i in 0..s.volumes.len() {
+                let disk = s.volumes[i]
+                rail_row(mut v,c,.Drive(i),disk.name,"hard-drive",0,y,w,disk.mount==path)
+                y += 29.0
+            }
+            y -= 1.0
+        } else {
+            y += 1.0
+            for i in 0..s.prefs.tags.len() {
+                let tag = s.prefs.tags[i]
+                rail_row(mut v,c,.Tag(i),tag.name,"",tag_color(tag.color),y,w,false)
+                y += 29.0
+            }
+        }
+        y += 6.0
+    }
+    v.tree.pop_clip()
+    c.restore()
+}
+
+fn strip(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, plan:haven_views.Chrome, left:f32) needs { hemlock.ink.Graphics } {
+    let start = left + plan.left_pad
+    v.hit(.Drag,left,7.0,v.width-left-7.0,40.0)
+    v.scroll(3,start,7.0,plan.viewport,40.0)
+    c.clip(start,7.0,plan.viewport,40.0)
+    v.tree.push_clip(hemlock.Rect.xywh(start,7.0,plan.viewport,40.0))
+    let w = plan.tab_width
+    for n in plan.first.to_u64()..plan.end.to_u64() {
+        let tab = s.tabs[n]
+        let x = start + plan.offset + n.to_f32() * (w + 4.0)
+        let on = n == s.active
+        let hot = v.hover == .Tab(n) || v.hover == .Close(n)
+        v.hit(.Tab(n),x,13.0,w,28.0)
+        if on { c.panel(x,13.0,w,28.0,6.0,POP,0xffffff14) }
+        else if hot { c.panel(x,13.0,w,28.0,6.0,HOVER,0) }
+        glyph(c,if tab.path.is_empty() { "house" } else { "folder" },x+11.0,27.0,13,if on { BLUE } else { FAINT })
+        c.text(tab.title(),x+31.0,27.0,w-65.0,12.0,500,if on { TEXT } else { MUTED })
+        if hot {
+            v.button(c,.Close(n),x+w-27.0,17.0,20.0,20.0,4.0,0)
+            glyph(c,"x",x+w-23.0,27.0,12,MUTED)
+        }
+    }
+    v.tree.pop_clip()
+    c.restore()
+    let plus = start + plan.viewport + 4.0
+    v.button(c,.NewTab,plus,14.0,26.0,26.0,6.0,0)
+    glyph(c,"plus",plus+6.0,27.0,15,MUTED)
+}
+
+fn field_text(s:Workspace, c:hemlock.ink.Canvas, x:f32, cy:f32, w:f32) needs { hemlock.ink.Graphics } {
+    let e = s.editor
+    let cursor = c.measure(e.text[0..e.caret].clone(),13.0,400)
+    let anchor = c.measure(e.text[0..e.anchor].clone(),13.0,400)
+    let left = x - std.num.max(0.0f32,cursor-w+2.0)
+    c.clip(x,cy-10.0,w,20.0)
+    if cursor != anchor {
+        c.fill(left + std.num.min(cursor,anchor),cy-8.0,std.num.max(cursor,anchor)-std.num.min(cursor,anchor),16.0,0.0,SEL)
+    }
+    c.text(e.text,left,cy,100000.0,13.0,400,TEXT)
+    c.fill(left+cursor,cy-7.0,1.0,15.0,0.0,BLUE)
+    c.restore()
+}
+
+fn breadcrumb_bar(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, start:f32, width:f32) needs { hemlock.ink.Graphics } {
+    v.hit(.Edit(.Path),start,54.0,width,30.0)
+    let editing = s.field == .Path
+    panel(c,start,54.0,width,30.0,7.0,FIELD,if editing { BLUE } else { ACTIVE })
+    if editing { field_text(s,c,start+9.0,69.0,width-18.0); return }
+    let n = s.crumbs.len()
+    if n == 0 { c.text("Home",start+9.0,69.0,width-18.0,13.0,500,TEXT); return }
+    let widths: Vec<f32> = []
+    let names: Vec<str> = []
+    for i in 0..n {
+        let name = if i == 0 { "Macintosh HD" } else { haven_files.basename(s.crumbs[i]) }
+        let w = c.measure(name,13.0,if i+1==n { 500 } else { 400 })
+        widths.push(w + 10.0 + if i==0 { 19.0 } else { 0.0 })
+        names.push(move name)
+    }
+    let more = c.measure("…",13.0,400) + 10.0
+    let first = haven_views.crumbs(widths,14.0,more,width-18.0)
+    let x = start+9.0
+    if first > 0 {
+        c.text("…",x+5.0,69.0,25.0,13.0,400,MUTED)
+        v.hit(.Path(first-1),x,57.0,more,24.0)
+        x += more.ceil()
+    }
+    for i in first..n {
+        if i > 0 { glyph(c,"chevron-right",(x+1.0).round(),68.0,11,FAINT); x += 13.0 }
+        let active = i+1 == n
+        v.button(c,.Path(i),x,57.0,widths[i],24.0,4.0,0)
+        let label = x+5.0
+        if i==0 { glyph(c,"hard-drive",label,69.0,14,MUTED); label += 19.0 }
+        c.text(names[i],label.round(),69.0,start+width-label-3.0,13.0,if active { 500 } else { 400 },if active { TEXT } else { MUTED })
+        x += widths[i].ceil()
+    }
+}
+
+fn toolbar(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, left:f32, fw:f32) needs { hemlock.ink.Graphics } {
+    let t = s.tabs[s.active]
+    let edge = v.width - 199.0
+    for i in 0..3 {
+        let x = left+10.0+i.to_f32()*32.0
+        let enabled = [!t.past.is_empty(),!t.future.is_empty(),!t.path.is_empty() && t.path!="/"][i]
+        if enabled { v.button(c,[Action.Back,Action.Forward,Action.Parent][i],x,56.0,26.0,26.0,6.0,0) }
+        glyph(c,["arrow-left","arrow-right","arrow-up"][i],x+6.0,69.0,15,if enabled { MUTED } else { 0x9a9aa559 })
+        let sx = edge + 3.0 + 27.0*i.to_f32()
+        if i == 0 { panel(c,edge,53.0,86.0,32.0,7.0,FIELD,ACTIVE) }
+        let on = !t.path.is_empty() && t.view == i.to_u32()+1
+        v.button(c,.View(i.to_u32()+1),sx,56.0,26.0,26.0,6.0,if on { ACTIVE } else { 0 })
+        glyph(c,["list","layout-grid","columns-3"][i],sx+6.0,69.0,14,if on { TEXT } else { MUTED })
+        let bx = edge+92.0+32.0*i.to_f32()
+        v.button(c,[Action.Sort,Action.Preview,Action.Edit(.Palette)][i],bx,56.0,26.0,26.0,6.0,if i==1 && s.prefs.preview_visible { ACTIVE } else { 0 })
+        glyph(c,["arrow-up-down","panel-right","command"][i],bx+6.0,69.0,15,MUTED)
+    }
+    let filter = edge - 6.0 - fw
+    breadcrumb_bar(s,mut v,c,left+106.0,filter-6.0-left-106.0)
+    panel(c,filter,54.0,fw,30.0,7.0,FIELD,if s.field == .Filter { BLUE } else { ACTIVE })
+    v.hit(.Edit(.Filter),filter,54.0,fw,30.0)
+    glyph(c,"search",filter+9.0,69.0,13,FAINT)
+    if s.field == .Filter { field_text(s,c,filter+28.0,70.0,fw-38.0) }
+    else if !t.filter.is_empty() { c.text(t.filter,filter+28.0,70.0,fw-38.0,13.0,400,TEXT) }
+    else {
+        c.text("Filter",filter+28.0,70.0,fw-62.0,13.0,400,FAINT)
+        right(c,"⌘F",filter+fw-9.0,69.0,24.0,10.0,400,FAINT)
+    }
+    c.fill(left,90.0,v.width-left-7.0,1.0,0.0,RULE)
+}

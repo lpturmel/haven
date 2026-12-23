@@ -1,35 +1,19 @@
 # Haven
 
-A fast, keyboard-first file manager for macOS, built with [Hemlock](https://github.com/lpturmel/hemlock), Blood and Rust.
+A keyboard-first file manager for Apple silicon Macs, written in Blood with [Hemlock](https://github.com/lpturmel/hemlock).
 
-- Frosted-glass sidebar, a rounded dark main card, and tabs.
-- **Path bar** showing breadcrumbs of the resolved absolute path.
-  - Click it or press `⌘L` to edit. It accepts `~`, `$VARS`, `..`, relative paths and `file://` URLs, with Tab completion.
-- **Start page** with pinned files and folders, drives with capacity bars, and recently used files.
-  - Recents come from Spotlight plus Haven's own history.
-- **Native Finder tags**, stored in the `_kMDItemUserTags` xattr.
-  - Edit them with `⌃T`. A tag view lists every tagged file through Spotlight.
-- **Views:** list with multi-key sorting (⇧-click a header to add a secondary key), grid with thumbnails, and Miller columns.
-  - The preview pane uses **tree-sitter** highlighting for 18 languages.
-- **Power features:**
-  - `⌘K` command palette and `⌘P` gitignore-aware fuzzy find.
-  - Type-to-select and a `⌘F` folder filter.
-  - Batch copy/move/trash with a progress HUD and conflict handling.
-  - Undo, bulk rename (regex, numbering, case), and open in Terminal/editor.
-- Can be the system's default file viewer (`NSFileViewer`) and folder handler.
+Haven presents folders as virtual lists, thumbnail grids and columns. The sidebar uses native macOS vibrancy. You can pin folders, browse mounted volumes, manage Finder tags, preview images and code, search, and restore tabs. File and image workers keep filesystem work off the UI thread.
 
 ## Build
 
-Use Apple silicon macOS, Xcode command line tools, stable Rust with edition 2024 and [Blood 0.0.19](https://github.com/anomalyco/blood). Cargo builds the pinned Hemlock core and Haven's own Blood views automatically. It uses `BLOOD` if set to an absolute compiler path, then `~/.blood/bin/blood`, then `blood` on PATH. The first build needs access to GitHub and crates.io.
-
-Hemlock handles scene ordering, GPU batch planning, hit testing and virtual ranges. Haven's Blood code lays out the tab strip, breadcrumbs, list and grid. The Rust host still uses a local GPUI 0.2.2 fork for elements, events, text, AppKit and Metal. See [the port and its measurements](docs/HEMLOCK.md) and [host history](vendor/gpui/HAVEN_PATCHES.md).
+Install [Blood 0.0.19](https://github.com/anomalyco/blood), Git and the Xcode command line tools. The first build fetches the exact Hemlock commit in [hemlock.rev](hemlock.rev). For an offline build set `HEMLOCK_REPO` to an existing Git clone with that commit. To override the compiler set `BLOOD` to its executable path.
 
 ```bash
-cargo run -p haven                  # dev
-scripts/bundle-macos.sh             # release Haven.app in target/bundle/
-cp -R target/bundle/Haven.app /Applications/
-scripts/haven ~/some/folder         # CLI shim (put it on your PATH)
+scripts/bundle-macos.sh
+open -n --env HAVEN_STATE_DIR="$(mktemp -d)" target/bundle/Haven.app
 ```
+
+The bundle is signed locally. The command above starts an isolated session. Launch normally to use the saved session under Application Support. See [the implementation and measurements](docs/HEMLOCK.md) for details.
 
 The bundle uses `assets/AppIcon.icns` for Finder and the Dock. The 1024×1024
 master is `assets/AppIcon.png`. It is full-bleed, opaque square artwork: macOS
@@ -49,10 +33,9 @@ iconutil -c icns -o assets/AppIcon.icns AppIcon.iconset && rm -r AppIcon.iconset
 ## Test
 
 ```bash
-(cd crates/haven/ui && blood check && blood test)
-cargo test --workspace
-cargo test --release -p haven-core --test perf -- --ignored --nocapture
-cargo test --release -p haven-highlight --test perf -- --ignored --nocapture
+factory/checks.sh
+scripts/blood.sh run --release haven_file_perf.main
+VISUAL_WINDOW_ONLY=1 PROFILE=release scripts/visual-check.sh
 ```
 
 ## Keys
