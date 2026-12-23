@@ -1,0 +1,8 @@
+Package {
+    name: "haven_file_perf"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "haven_files", source: .Path { path: "../files" }, allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

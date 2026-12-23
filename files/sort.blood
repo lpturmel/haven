@@ -1,0 +1,150 @@
+namespace haven_files
+
+pub fn natural_key(name: str) -> str {
+    let text = std.text.lower(name)
+    let i = 0u64
+    let out = ""
+    let start = 0u64
+    while i < text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { i += 1; continue }
+        out.push(text[start..i])
+        while i < text.len() && text.byte(i) == 48 { i += 1 }
+        let first = i
+        while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+        let n = i - first
+        if n == 0 {
+            out.push("00010")
+        } else {
+            if n < 10 { out.push("000") }
+            else if n < 100 { out.push("00") }
+            else if n < 1000 { out.push("0") }
+            std.text.push_u64(mut out, std.num.min(n, 9999))
+            out.push(text[first..i])
+        }
+        start = i
+    }
+    if start == 0 { return move text }
+    out.push(text[start..text.len()])
+    move out
+}
+
+priv fn by_name(a: Entry, b: Entry) -> Ordering {
+    if a.is_navigable() != b.is_navigable() {
+        return if a.is_navigable() { .Less } else { .Greater }
+    }
+    std.text.cmp(a.sort_key, b.sort_key)
+}
+
+/// A Shift click adds a secondary key, reverses it or removes it on
+/// the third click. A normal click starts a new sort or flips the first key.
+pub fn SortSpec.click(mut spec: SortSpec, key: str, shift: bool) {
+    let initial = key == "Size" || key == "Modified" || key == "Created"
+    if !shift {
+        let desc = if !spec.keys.is_empty() && spec.keys[0].key == key {
+            !spec.keys[0].descending
+        } else { initial }
+        spec.keys = [SortField { key: key.clone(), descending: desc }]
+        return
+    }
+    for i in 0..spec.keys.len() {
+        if spec.keys[i].key != key { continue }
+        let current = spec.keys[i].descending
+        if spec.keys.len() > 1 && current != initial {
+            let _ = spec.keys.remove(i) ?? { return }
+        } else {
+            spec.keys[i].descending = !current
+        }
+        return
+    }
+    spec.keys.push(SortField { key: key.clone(), descending: initial })
+}
+
+pub fn SortSpec.rank(spec: SortSpec, key: str) -> Option<(u64, bool)> {
+    for i in 0..spec.keys.len() {
+        if spec.keys[i].key == key { return .Some((i + 1, spec.keys[i].descending)) }
+    }
+    .None
+}
+
+priv fn by_tag(a: Entry, b: Entry) -> Ordering {
+    if a.tags.is_empty() { return if b.tags.is_empty() { .Equal } else { .Greater } }
+    if b.tags.is_empty() { return .Less }
+    std.text.cmp(std.text.lower(a.tags[0].name), std.text.lower(b.tags[0].name))
+}
+
+pub fn compare(a: Entry, b: Entry, spec: SortSpec) -> Ordering {
+    if spec.folders_first && a.is_navigable() != b.is_navigable() {
+        return if a.is_navigable() { .Less } else { .Greater }
+    }
+    for field in spec.keys {
+        let order = match field.key {
+            "Size" => a.size.cmp(b.size)
+            "Modified" => a.modified.cmp(b.modified)
+            "Created" => a.created.cmp(b.created)
+            "Extension" => std.text.cmp(a.ext, b.ext)
+            "Kind" => std.text.cmp(kind_label(a), kind_label(b))
+            "Tags" => by_tag(a, b)
+            _ => std.text.cmp(a.sort_key, b.sort_key)
+        }
+        if order != Ordering.Equal {
+            return if field.descending { order.reverse() } else { order }
+        }
+    }
+    std.text.cmp(a.sort_key, b.sort_key)
+}
+
+priv fn contains_folded(name: str, lower: str) -> bool {
+    if !std.text.is_ascii(name) || !std.text.is_ascii(lower) {
+        return std.text.lower(name).contains(lower)
+    }
+    if name.len() < lower.len() { return false }
+    for i in 0..=name.len() - lower.len() {
+        let j = 0u64
+        while j < lower.len() && std.text.ascii_lower(name.byte(i + j)) == lower.byte(j) { j += 1 }
+        if j == lower.len() { return true }
+    }
+    false
+}
+
+/// Sort row ids so all tabs and previews can share a single snapshot. If the
+/// listing already has the requested order the path is linear in row count.
+pub fn project(entries: [Entry], spec: SortSpec, filter: str) -> Vec<u32> {
+    let rows = Vec.with_capacity<u32>(entries.len())
+    let needle = std.text.lower(filter)
+    let sorted = true
+    let prior = 0u64
+    for i in 0..entries.len() {
+        if !needle.is_empty() && !contains_folded(entries[i].name, needle) { continue }
+        if sorted && !rows.is_empty() && compare(entries[prior], entries[i], spec) == Ordering.Greater {
+            sorted = false
+        }
+        rows.push(i.to_u32())
+        prior = i
+    }
+    if !sorted {
+        rows.sort_by { a, b => compare(entries[a.to_u64()], entries[b.to_u64()], spec) }
+    }
+    move rows
+}
+
+test "sort preserves natural order, folds case and projects secondary keys" {
+    let entries = [
+        Entry { name: "A10", sort_key: natural_key("A10"), size: 20 }
+        Entry { name: "a2", sort_key: natural_key("a2"), size: 10 }
+        Entry { name: "Folder", is_dir: true, sort_key: natural_key("Folder") }
+        Entry { name: "Ää", sort_key: natural_key("Ää") }
+    ]
+    let spec = SortSpec {}
+    let rows = project(entries, spec, "")
+    assert rows[0] == 2 && rows[1] == 1 && rows[2] == 0
+    let matches = project(entries, spec, "A")
+    assert matches.len() == 2 && matches[0] == 1
+    assert project(entries, spec, "ä")[0] == 3
+    spec.click("Size", false)
+    assert project(entries, spec, "a")[0] == 0
+    spec.click("Kind", true)
+    assert spec.rank("Kind") == Option.Some((2u64, false))
+    spec.click("Kind", true)
+    spec.click("Kind", true)
+    assert spec.keys.len() == 1
+}

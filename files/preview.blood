@@ -1,0 +1,134 @@
+namespace haven_files
+
+pub struct Preview {
+    path: str = ""
+    kind: str = "Info"
+    language: str = "Plain text"
+    bytes: u64 = 0
+    count: u64 = 0
+    truncated: bool = false
+    lines: Vec<str> = []
+}
+
+priv fn detect(path: str, first: str) -> str {
+    match std.text.ascii_lower_str(basename(path)) {
+        "cargo.lock" | "pipfile" | "poetry.lock" => { return "TOML" }
+        ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" | ".zprofile" | ".zshenv" | "pkgbuild" | ".envrc" => { return "Shell" }
+        ".prettierrc" | ".eslintrc" => { return "JSON" }
+        _ => {}
+    }
+    match std.text.ascii_lower_str(std.path.extension(path) ?? "") {
+        "rs" => "Rust"
+        "py" | "pyi" | "pyw" => "Python"
+        "js" | "mjs" | "cjs" | "jsx" => "JavaScript"
+        "ts" | "mts" | "cts" => "TypeScript"
+        "tsx" => "TSX"
+        "json" | "jsonc" | "json5" | "geojson" | "webmanifest" => "JSON"
+        "toml" => "TOML"
+        "yaml" | "yml" => "YAML"
+        "md" | "markdown" | "mdx" => "Markdown"
+        "sh" | "bash" | "zsh" | "ksh" | "command" => "Shell"
+        "go" => "Go"
+        "c" | "h" => "C"
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ino" | "m" | "mm" => "C++"
+        "html" | "htm" | "xhtml" | "svelte" | "vue" => "HTML"
+        "css" | "scss" | "less" => "CSS"
+        "lua" => "Lua"
+        "swift" => "Swift"
+        "blood" => "Blood"
+        _ => {
+            if first.starts_with("#!") {
+                if first.contains("python") { return "Python" }
+                if first.contains("node") || first.contains("deno") || first.contains("bun") { return "JavaScript" }
+                if first.contains("sh") { return "Shell" }
+                if first.contains("lua") { return "Lua" }
+            }
+            "Plain text"
+        }
+    }
+}
+
+priv fn preview_line(value: str, start: u64, end: u64) -> str {
+    let text = value[start..end]
+    let line = text[0..text.floor_char_boundary(std.num.min(text.len(), 4096u64))]
+    let out = ""
+    if line.contains("\t") {
+        let col = 0u64
+        for ch in line.chars() {
+            if ch == 9 {
+                let tabs = 4 - (col % 4)
+                for _ in 0..tabs { out.push(" ") }
+                col += tabs
+            } else {
+                out.push(std.text.from_scalar(ch))
+                col += 1
+            }
+            if out.len() > 4096 { break }
+        }
+    } else { out = line.clone() }
+    if out.len() > 4096 || text.len() > 4096 {
+        let edge = out.floor_char_boundary(std.num.min(4096u64, out.len()))
+        return "${out[0..edge]}…"
+    }
+    move out
+}
+
+/// Read a bounded prefix from a regular file only. Opening the descriptor
+/// nonblocking and checking it again protects against replacement by a FIFO.
+pub fn preview(path: str) -> Preview needs { std.sys.Fs } {
+    let result = Preview { path: path.clone() }
+    let meta = std.sys.Fs.stat(path) ?? { return move result }
+    if meta.kind is .Dir {
+        result.kind = "Folder"
+        result.count = (std.sys.Fs.list(path) ?? []).len()
+        return move result
+    }
+    if !(meta.kind is .File) { return move result }
+    result.bytes = meta.len
+    let ext = std.text.ascii_lower_str(std.path.extension(path) ?? "")
+    if is_image_ext(ext) { result.kind = "Image"; return move result }
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) ?? { return move result }
+    defer { std.sys.Fs.close(move fd) ?? {} }
+    let file = std.sys.Fs.stat_fd(fd) ?? { return move result }
+    if !(file.kind is .File) { return move result }
+    result.bytes = file.len
+    let cap = std.num.min(file.len, 2097152u64)
+    let bytes = std.sys.Fs.read_exact_at(fd, 0, cap) ?? { return move result }
+    for i in 0..std.num.min(cap, 8192u64) { if bytes[i] == 0 { return move result } }
+    let end = cap
+    while end > 0 && !((try std.bytes.validate_utf8(bytes.view_of()[0..end])).is_ok()) {
+        if cap - end > 3 { return move result }
+        end -= 1
+    }
+    let text = std.text.from_utf8_slice(bytes.view_of()[0..end]) ?? { return move result }
+    result.kind = "Text"
+    result.truncated = file.len > cap || end < cap
+    let start = 0u64
+    while start < text.len() {
+        if result.lines.len() >= 50000 { result.truncated = true; break }
+        let stop = start
+        while stop < text.len() && text.byte(stop) != 10 && text.byte(stop) != 13 { stop += 1 }
+        let display = preview_line(text, start, stop)
+        result.lines.push(move display)
+        if stop == text.len() { break }
+        if text.byte(stop) == 13 && stop + 1 < text.len() && text.byte(stop + 1) == 10 { stop += 1 }
+        start = stop + 1
+    }
+    result.count = result.lines.len()
+    result.language = detect(path, if result.lines.is_empty() { "" } else { result.lines[0].clone() })
+    move result
+}
+
+test "preview normalizes line endings and tabs and rejects binary files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let path = join(dir.path(), "one.py")
+        std.sys.write_text(path, "a\tb\r\n2\r3\n") ?? { assert false }
+        let p = preview(path)
+        assert p.kind == "Text" && p.language == "Python"
+        assert p.lines.len() == 3 && p.lines[0] == "a   b" && p.lines[2] == "3"
+        std.sys.Fs.write(path, [1u8, 0, 2]) ?? { assert false }
+        assert preview(path).kind == "Info"
+    }
+}

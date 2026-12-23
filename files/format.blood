@@ -1,0 +1,66 @@
+namespace haven_files
+
+pub fn size(bytes: u64) -> str {
+    if bytes == 1 { return "1 byte" }
+    if bytes < 1000 { return "$bytes bytes" }
+    let value = bytes.to_f64() / 1000.0
+    let units = ["KB", "MB", "GB", "TB", "PB"]
+    let unit = 0u64
+    while value >= 999.95 && unit < 4 { unit += 1; value /= 1000.0 }
+    let decimals = if value >= 100.0 || unit == 0 { 0u64 } else { 1u64 }
+    let text = std.text.fmt_f64_fixed_ties_even(value, decimals)
+    "$text ${units[unit]}"
+}
+
+priv fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn now() -> i64 needs { Darwin } { Darwin.seconds(0) }
+
+pub fn date_at(seconds: i64, today: i64) -> str needs { Darwin } {
+    let stamp = seconds
+    let clock = today
+    let when = CivilTime {}
+    let current = CivilTime {}
+    if Darwin.local(mut stamp, mut when) == 0 || Darwin.local(mut clock, mut current) == 0 {
+        return "--"
+    }
+    let time = "${two(when.hour)}:${two(when.min)}"
+    if when.year == current.year && when.yday == current.yday { return "Today at $time" }
+    if (when.year == current.year && when.yday + 1 == current.yday)
+        || (when.year + 1 == current.year && current.yday == 0 && when.mon == 11 && when.mday == 31) {
+        return "Yesterday at $time"
+    }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let day = "${months[when.mon.to_u64()]} ${when.mday}"
+    if when.year == current.year { "$day at $time" } else { "$day, ${when.year + 1900}" }
+}
+
+pub fn date(seconds: i64) -> str needs { Darwin } { date_at(seconds, now()) }
+
+pub fn relative(seconds: i64) -> str needs { Darwin } {
+    let current = now()
+    if seconds > current - 60 { return "just now" }
+    if seconds < current - 604799 { return date_at(seconds, current) }
+    let age = current - seconds
+    if age < 3600 { return "${age / 60} min ago" }
+    if age < 86400 { return "${age / 3600} h ago" }
+    "${age / 86400} d ago"
+}
+
+test "decimal sizes match Finder precision" {
+    assert size(0) == "0 bytes"
+    assert size(1) == "1 byte"
+    assert size(1000) == "1 KB"
+    assert size(999999) == "1.0 MB"
+    assert size(1234567) == "1.2 MB"
+    assert size(330000000000) == "330 GB"
+}
+
+test "local time and relative age" {
+    provide { Darwin } {
+        let current = now()
+        assert date(current).starts_with("Today at ")
+        assert relative(current - 300) == "5 min ago"
+        assert relative(current - 7200) == "2 h ago"
+    }
+}

@@ -1,0 +1,205 @@
+namespace haven_files
+
+pub struct Entry {
+    path: str = ""
+    name: str = ""
+    ext: str = ""
+    is_dir: bool = false
+    is_package: bool = false
+    is_symlink: bool = false
+    hidden: bool = false
+    size: u64 = 0
+    modified: i64 = 0
+    created: i64 = 0
+    tags: Vec<Tag> = []
+    sort_key: str = ""
+}
+
+pub fn Entry.is_navigable(e: Entry) -> bool { e.is_dir && !e.is_package }
+
+pub struct Listing {
+    stamp: i64 = 0
+    available: u64 = 0
+    entries: Vec<Entry> = []
+    error: str = ""
+}
+
+pub fn parent(path: str) -> str { std.path.parent(path) ?? "/" }
+pub fn basename(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+pub fn join(dir: str, name: str) -> str { std.path.join(dir, name) }
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "/"
+}
+
+pub fn package_ext(ext: str) -> bool {
+    match ext {
+        "app" | "bundle" | "framework" | "plugin" | "kext" | "appex"
+        | "prefpane" | "qlgenerator" | "mdimporter" | "photoslibrary"
+        | "musiclibrary" | "tvlibrary" | "xcodeproj" | "xcworkspace"
+        | "playground" | "rtfd" | "pages" | "numbers" | "key" | "scptd"
+        | "band" | "logicx" | "fcpbundle" | "sparsebundle" | "pkg" | "mpkg"
+        | "lproj_bundle" => true
+        _ => false
+    }
+}
+
+priv fn metadata(dir: std.os.DirFd, path: str, name: str) -> Option<Entry> needs { std.os.Libc } {
+    // Darwin AT_SYMLINK_NOFOLLOW = 0x20. Follow only to learn the target metadata.
+    let st = dir.fstatat(name, 0x20) ?? { return .None }
+    let linked = (std.sys.stat_mode(st) & 0xf000) == 0xa000
+    let hidden = name.starts_with(".") || (std.sys.stat_flags(st) & 0x8000) != 0
+    if linked { st = dir.fstatat(name, 0) ?? st }
+    let folder = (std.sys.stat_mode(st) & 0xf000) == 0x4000
+    let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+    let born = std.sys.stat_birth(st) ?? std.sys.stat_mtime(st)
+    .Some(Entry {
+        name: name.clone()
+        path: join(path, name)
+        sort_key: natural_key(name)
+        is_package: folder && package_ext(ext)
+        ext: move ext
+        hidden
+        is_symlink: linked
+        is_dir: folder
+        size: if folder { 0 } else { std.num.max(0i64, std.sys.stat_size(st)).to_u64() }
+        modified: std.sys.stat_mtime(st).sec
+        created: born.sec
+    })
+}
+
+priv fn read_dir(path: str, show_hidden: bool) -> Listing needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir(path)?
+    defer dir.close_quiet()
+    let names = dir.list_dir()?
+    let entries = Vec.with_capacity<Entry>(names.len())
+    for n in names {
+        if !show_hidden && n.name.starts_with(".") { continue }
+        let .Some(e) = metadata(dir, path, n.name) else { continue }
+        if show_hidden || !e.hidden { entries.push(move e) }
+    }
+    entries.sort_by { a, b => by_name(a, b) }
+    Listing { entries: move entries }
+}
+
+/// Filesystem work. Use Job.List when an event loop is active.
+pub fn list_dir(path: str, show_hidden: bool) -> Listing needs { std.os.Libc } {
+    {
+        read_dir(path, show_hidden) catch {
+            std.os.Errno { code } => Listing { error: "Cannot open $path (error $code)" }
+        }
+    }
+}
+
+pub fn dir_stamp(path: str) -> i64 needs { std.sys.Fs } {
+    let meta = std.sys.Fs.stat(path) ?? { return -1 }
+    meta.modified.ns
+}
+
+/// Darwin's getattrlistbulk packs a 4-byte length, attribute_set_t,
+/// attrreference_t, vnode type, two timespecs, flags and file data length.
+/// Attribute fields have 4-byte alignment. A filesystem that doesn't supply
+/// the requested fields falls back to fstatat without exposing a partial list.
+priv const ATTRIBUTES: u32 = 0x80040609
+priv const DATA_LENGTH: u32 = 0x200
+
+priv fn unpack(dir: std.os.DirFd, root: str, data: [u8], count: u64,
+    show_hidden: bool, mut out: Vec<Entry>) -> bool needs { std.os.Libc } {
+    let off = 0u64
+    for _ in 0..count {
+        if off + 4 > data.len() { return false }
+        let len = std.bytes.load_u32_le(data, off).to_u64()
+        if len < 72 || off + len > data.len() { return false }
+        let mask = std.bytes.load_u32_le(data, off + 4)
+        if (mask & ATTRIBUTES) != ATTRIBUTES { return false }
+        let offset = 24 + std.bytes.load_u32_le(data, off + 24).to_u64()
+        let size = std.bytes.load_u32_le(data, off + 28).to_u64()
+        if offset < 72 || size < 2 || offset + size > len { return false }
+        let start = off + offset
+        let end = start + size - 1
+        if data[end] != 0 { return false }
+        let flags = std.bytes.load_u32_le(data, off + 68)
+        let hidden = data[start] == 46 || (flags & 0x8000) != 0
+        if hidden && !show_hidden { off += len; continue }
+        let name = std.text.from_utf8_slice(data[start..end]) ?? { off += len; continue }
+        let kind = std.bytes.load_u32_le(data, off + 32)
+        let file_flags = std.bytes.load_u32_le(data, off + 16)
+        if kind != 2 && (kind != 1 || (file_flags & DATA_LENGTH) == 0 || offset < 80) {
+            if metadata(dir, root, name) is .Some(item) { out.push(move item) }
+        } else {
+            let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+            let entry = Entry {
+                path: join(root, name)
+                sort_key: natural_key(name)
+                name: move name
+                is_dir: kind == 2
+                is_package: kind == 2 && package_ext(ext)
+                ext: move ext
+                hidden
+                size: if kind == 2 { 0 } else { std.bytes.load_u64_le(data, off + 72) }
+                created: std.bytes.load_i64_le(data, off + 36)
+                modified: std.bytes.load_i64_le(data, off + 52)
+            }
+            out.push(move entry)
+        }
+        off += len
+    }
+    true
+}
+
+priv fn bulk(path: str, show_hidden: bool) -> Option<Listing> needs { std.os.Libc, Darwin } {
+    let dir = std.os.DirFd.open_dir(path) ?? { return .None }
+    defer dir.close_quiet()
+    let attributes = [5u32, ATTRIBUTES, 0, 0, DATA_LENGTH, 0]
+    let buffer = Vec.zeroed_u8(65536)
+    let entries: Vec<Entry> = []
+    while true {
+        let count = Darwin.scan(dir.raw_fd(), attributes, mut buffer, 8)
+        if count < 0 { return .None }
+        if count == 0 { break }
+        if !unpack(dir, path, buffer, count.to_u64(), show_hidden, mut entries) { return .None }
+    }
+    entries.sort_by { a, b => by_name(a, b) }
+    .Some(Listing { entries: move entries })
+}
+
+pub fn snapshot(path: str, show_hidden: bool) -> Listing needs { std.os.Libc, Darwin, std.sys.Fs } {
+    let stamp = dir_stamp(path)
+    let listing = bulk(path, show_hidden) ?? list_dir(path, show_hidden)
+    listing.stamp = stamp
+    listing.available = available_space(path) ?? 0u64
+    if listing.entries.len() <= 400 {
+        for item in mut listing.entries { item.tags = read_tags(item.path) }
+    }
+    move listing
+}
+
+test "bulk directory metadata agrees with fstatat for packages and symlinks" {
+    provide { std.os.Libc, std.sys.Host, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let folder = join(dir.path(), "Folder")
+        std.sys.Fs.make_dir_all(folder) ?? { assert false }
+        std.sys.Fs.make_dir_all(join(dir.path(), "Thing.app")) ?? { assert false }
+        std.os.symlink(folder, join(dir.path(), "Link")) ?? { assert false }
+        for name in ["file2.txt", "file10.txt", ".dot", "file3.txt"] {
+            std.sys.write_text(join(dir.path(), name), "hello") ?? { assert false }
+        }
+        let fast = bulk(dir.path(), true) ?? { assert false; return }
+        let slow = list_dir(dir.path(), true)
+        assert fast.entries.len() == 7 && slow.entries.len() == 7
+        for i in 0..fast.entries.len() {
+            let a = fast.entries[i]
+            let b = slow.entries[i]
+            assert a.name == b.name && a.ext == b.ext && a.size == b.size
+            assert a.is_dir == b.is_dir && a.is_package == b.is_package && a.hidden == b.hidden
+            assert a.modified == b.modified && a.created == b.created
+        }
+        let shown = snapshot(dir.path(), false)
+        assert shown.entries.len() == 6 && shown.entries[1].is_symlink
+        assert shown.entries[1].is_navigable()
+        assert shown.entries[2].name == "file2.txt" && shown.entries[2].size == 5
+        assert shown.entries[5].is_package && !shown.entries[5].is_navigable()
+        assert shown.available > 0 && shown.stamp > 0
+    }
+}

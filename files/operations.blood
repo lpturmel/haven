@@ -1,0 +1,295 @@
+namespace haven_files
+
+pub enum Operation {
+    NewFolder(str)
+    Rename { path: str, name: str }
+    Bulk { paths: Vec<str>, names: Vec<str> }
+    Copy { paths: Vec<str>, dest: str }
+    Move { paths: Vec<str>, dest: str }
+    Duplicate(Vec<str>)
+    Trash(Vec<str>)
+    Tags { paths: Vec<str>, tags: Vec<Tag> }
+    Undo(Undo)
+}
+
+priv struct Step {
+    path: str
+    dest: str = ""
+    tags: Option<Vec<Tag>> = .None
+    device: u64
+    inode: u64
+}
+
+pub struct Undo {
+    priv steps: Vec<Step> = []
+    priv bulk: bool = false
+}
+
+pub fn Undo.is_empty(u: Undo) -> bool { u.steps.is_empty() }
+
+pub struct Change {
+    paths: Vec<str> = []
+    error: str = ""
+    undo: Undo = Undo {}
+}
+
+pub fn validate_name(name: str) -> str {
+    if name.trim().is_empty() { return "Name can't be empty" }
+    if name.contains("/") { return "Name can't contain “/”" }
+    if name == "." || name == ".." { return "That name is reserved" }
+    for i in 0..name.len() { if name.byte(i) == 0 { return "Name contains a null byte" } }
+    ""
+}
+
+priv fn valid_source(path: str) -> bool {
+    path.starts_with("/") && path != "/" && std.path.normalize(path) == path &&
+        validate_name(basename(path)).is_empty()
+}
+
+priv fn exists(path: str) -> bool needs { std.os.Libc } {
+    (try std.os.lstat(path)).is_ok()
+}
+
+priv fn stem_end(name: str) -> u64 {
+    let dot = std.text.rfind(name, ".") ?? 0u64
+    if dot == 0 { name.len() } else { dot }
+}
+
+pub fn unique_name(dir: str, name: str) -> str needs { std.os.Libc } {
+    if !validate_name(name).is_empty() { return "" }
+    let candidate = join(dir, name)
+    if !exists(candidate) { return move candidate }
+    let at = stem_end(name)
+    for n in 1..1000000 {
+        let suffix = if n == 1 { " copy" } else { " copy $n" }
+        candidate = join(dir, "${name[0..at]}$suffix${name[at..name.len()]}")
+        if !exists(candidate) { return move candidate }
+    }
+    ""
+}
+
+priv fn record(mut change: Change, path: str, dest: str, move tags: Option<Vec<Tag>>) needs { std.os.Libc } {
+    change.paths.push(path.clone())
+    let st = std.os.lstat(path) ?? {
+        change.error = "Item moved before it could be recorded for undo"
+        return
+    }
+    change.undo.steps.push(Step {
+        path: path.clone()
+        dest: dest.clone()
+        tags: move tags
+        device: std.sys.stat_dev(st)
+        inode: std.sys.stat_ino(st)
+    })
+}
+
+priv fn still_same(step: Step) -> bool needs { std.os.Libc } {
+    let st = std.os.lstat(step.path) ?? { return false }
+    std.sys.stat_dev(st) == step.device && std.sys.stat_ino(st) == step.inode
+}
+
+priv fn native_transfer(source: str, dest: str, moving: bool) -> bool needs { Darwin } {
+    let pool = Darwin.pool()
+    defer Darwin.pop(pool)
+    let manager = Darwin.file_manager(Darwin.file_manager_class())
+    let src = Darwin.file_url(0, source, false)
+    if src == 0 { return false }
+    defer Darwin.release(src)
+    let dst = Darwin.file_url(0, dest, false)
+    if dst == 0 { return false }
+    defer Darwin.release(dst)
+    if moving { Darwin.relocate(manager, src, dst, 0) }
+    else { Darwin.copy(manager, src, dst, 0) }
+}
+
+/// RENAME_EXCL closes the gap between conflict detection and the move.
+/// No path, including a dangling symlink, can silently be replaced.
+priv fn exclusive(source: str, dest: str) -> bool needs { Darwin } {
+    provide { std.mem.Arena } {
+        let src = std.ffi.CStr.from_str(source) ?? { return false }
+        let dst = std.ffi.CStr.from_str(dest) ?? { return false }
+        let rc = Darwin.rename(src, dst, 4) catch {
+            std.os.Errno { code } => {
+                // EXDEV. Foundation handles cross-volume moves, preserving metadata.
+                return code == 18 && native_transfer(source, dest, true)
+            }
+        }
+        rc == 0
+    }
+}
+
+priv fn trash_item(path: str) -> str needs { Darwin } {
+    let pool = Darwin.pool()
+    defer Darwin.pop(pool)
+    let url = Darwin.file_url(0, path, false)
+    if url == 0 { return "" }
+    defer Darwin.release(url)
+    let manager = Darwin.file_manager(Darwin.file_manager_class())
+    let result = 0u64
+    if !Darwin.trash(manager, url, mut result, 0) || result == 0 { return "" }
+    let text = Darwin.url_path(result, 0)
+    if text == 0 { return "" }
+    defer Darwin.release(text)
+    cf_text(text)
+}
+
+priv fn new_folder(dir: str) -> Change needs { std.os.Libc } {
+    let result = Change {}
+    if !dir.starts_with("/") { return Change { error: "Invalid destination" } }
+    for i in 1..1000000 {
+        let name = if i == 1 { "untitled folder" } else { "untitled folder $i" }
+        let path = join(dir, name)
+        std.os.mkdir(path, 0o777) catch {
+            std.os.Errno { code } => {
+                if code == 17 { continue }
+                return Change { error: "Could not create $path" }
+            }
+        }
+        record(mut result, path, "", .None)
+        return move result
+    }
+    Change { error: "No free folder name" }
+}
+
+priv fn transfer(paths: [str], dest: str, moving: bool, duplicate: bool) -> Change
+    needs { std.sys.Fs, std.os.Libc, Darwin } {
+    let result = Change {}
+    for source in paths {
+        if !valid_source(source) { result.error = "Invalid source"; break }
+        let dir = if duplicate { parent(source) } else { dest }
+        if !dir.starts_with("/") { result.error = "Invalid destination"; break }
+        let name = basename(source)
+        let from = std.sys.Fs.resolve(source) ?? source.clone()
+        let to = std.sys.Fs.resolve(dir) ?? { result.error = "Cannot open $dir"; break }
+        if from == to || to.starts_with("$from/") {
+            result.error = "Cannot transfer $name into itself"
+            break
+        }
+        if moving && parent(from) == to { continue }
+        let target = unique_name(dir, name)
+        if target.is_empty() { result.error = "No free name for $name"; break }
+        let ok = if moving { exclusive(source, target) } else { native_transfer(source, target, false) }
+        if !ok { result.error = "Could not transfer $name"; break }
+        record(mut result, target, if moving { source.clone() } else { "" }, .None)
+    }
+    move result
+}
+
+priv fn restore_staged(paths: [str], staged: [str], targets: [str], done: u64) -> bool needs { Darwin } {
+    let ok = true
+    for i in 0..done { if !exclusive(targets[i], staged[i]) { ok = false } }
+    for i in 0..staged.len() { if !exclusive(staged[i], paths[i]) { ok = false } }
+    ok
+}
+
+/// Two phases allow case-only changes and cycles (a → b, b → a).
+priv fn rename_many(paths: [str], names: [str]) -> Change needs { std.os.Libc, Darwin } {
+    if paths.len() != names.len() { return Change { error: "Missing new names" } }
+    let sources: Set<str> = Set.new()
+    let targets: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..paths.len() {
+        let reason = validate_name(names[i])
+        if !reason.is_empty() { return Change { error: move reason } }
+        if !valid_source(paths[i]) || !sources.insert(paths[i].clone()) || !exists(paths[i]) {
+            return Change { error: "Invalid source" }
+        }
+        let target = join(parent(paths[i]), names[i])
+        if !seen.insert(target.clone()) { return Change { error: "Duplicate new name" } }
+        targets.push(move target)
+    }
+    for i in 0..paths.len() {
+        if sources.contains(targets[i]) { continue }
+        let other = std.os.lstat(targets[i]) ?? { continue }
+        let st = std.os.lstat(paths[i]) ?? { return Change { error: "Missing source" } }
+        if std.sys.stat_ino(other) != std.sys.stat_ino(st) || std.sys.stat_dev(other) != std.sys.stat_dev(st) {
+            return Change { error: "“${names[i]}” already exists" }
+        }
+    }
+    let staged: Vec<str> = []
+    let batch = now()
+    for i in 0..paths.len() {
+        let tmp = join(parent(paths[i]), ".haven-rename-$batch-$i")
+        if !exclusive(paths[i], tmp) {
+            let ok = restore_staged(paths, staged, targets, 0)
+            return Change { error: if ok { "Cannot rename ${paths[i]}" } else { "Could not restore all temporary names" } }
+        }
+        staged.push(move tmp)
+    }
+    for i in 0..targets.len() {
+        if !exclusive(staged[i], targets[i]) {
+            let ok = restore_staged(paths, staged, targets, i)
+            return Change { error: if ok { "Cannot rename to ${names[i]}" } else { "Could not restore all temporary names" } }
+        }
+    }
+    let result = Change {}
+    result.undo.bulk = true
+    for i in 0..targets.len() { record(mut result, targets[i], paths[i], .None) }
+    move result
+}
+
+priv fn restore(undo: Undo) -> Change needs { std.os.Libc, Darwin } {
+    let result = Change {}
+    for step in undo.steps {
+        if !still_same(step) { return Change { error: "Item has moved or changed" } }
+    }
+    if undo.bulk {
+        let paths: Vec<str> = []
+        let names: Vec<str> = []
+        for step in undo.steps {
+            paths.push(step.path.clone())
+            names.push(basename(step.dest))
+        }
+        return rename_many(paths, names)
+    }
+    let i = undo.steps.len()
+    while i > 0 {
+        i -= 1
+        let step = undo.steps[i]
+        if step.tags is .Some(tags) {
+            let prior = read_tags(step.path)
+            if !write_tags(step.path, tags) { result.error = "Cannot restore tags"; break }
+            record(mut result, step.path, "", .Some(move prior))
+        } else if step.dest.is_empty() {
+            let landed = trash_item(step.path)
+            if landed.is_empty() { result.error = "Cannot move ${step.path} to Trash"; break }
+            record(mut result, landed, step.path, .None)
+        } else {
+            if !exclusive(step.path, step.dest) { result.error = "Cannot restore ${step.dest}"; break }
+            record(mut result, step.dest, step.path, .None)
+        }
+    }
+    move result
+}
+
+pub fn change(op: Operation) -> Change needs { std.os.Libc, Darwin, std.sys.Fs } {
+    match op {
+        .NewFolder(dir) => new_folder(dir)
+        .Rename { path, name } => rename_many([path.clone()], [name.clone()])
+        .Bulk { paths, names } => rename_many(paths, names)
+        .Copy { paths, dest } => transfer(paths, dest, false, false)
+        .Move { paths, dest } => transfer(paths, dest, true, false)
+        .Duplicate(paths) => transfer(paths, "", false, true)
+        .Trash(paths) => {
+            let result = Change {}
+            for path in paths {
+                if !valid_source(path) { result.error = "Invalid source"; break }
+                let landed = trash_item(path)
+                if landed.is_empty() { result.error = "Cannot move $path to Trash"; break }
+                record(mut result, landed, path, .None)
+            }
+            move result
+        }
+        .Tags { paths, tags } => {
+            let result = Change {}
+            for path in paths {
+                if !valid_source(path) { result.error = "Invalid source"; break }
+                let prior = read_tags(path)
+                if !write_tags(path, tags) { result.error = "Could not write tags on $path"; break }
+                record(mut result, path, "", .Some(move prior))
+            }
+            move result
+        }
+        .Undo(undo) => restore(undo)
+    }
+}

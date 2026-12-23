@@ -1,0 +1,42 @@
+namespace haven_files
+
+test "bulk swaps and undo preserve contents and refuse collisions" {
+    provide { std.sys.Host, Darwin, std.os.Libc } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let a = join(dir.path(), "one")
+        let b = join(dir.path(), "two")
+        std.sys.write_text(a, "1") ?? { assert false }
+        std.sys.write_text(b, "2") ?? { assert false }
+        let bad = change(.Rename { path: a.clone(), name: "two" })
+        assert !bad.error.is_empty()
+        let result = change(.Bulk { paths: [a.clone(), b.clone()], names: ["two", "one"] })
+        assert result.error.is_empty()
+        assert (std.sys.Fs.read_text(a) ?? "") == "2"
+        let restored = change(.Undo(result.undo.clone()))
+        assert restored.error.is_empty()
+        assert (std.sys.Fs.read_text(a) ?? "") == "1"
+        assert (std.sys.Fs.read_text(b) ?? "") == "2"
+    }
+}
+
+test "duplicate uses keep both, move undo restores and descendants are refused" {
+    provide { std.sys.Host, Darwin, std.os.Libc } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let file = join(dir.path(), "file.txt")
+        std.sys.write_text(file, "hello") ?? { assert false }
+        let duplicate = change(.Duplicate([file.clone()]))
+        assert duplicate.error.is_empty()
+        assert duplicate.paths[0] == join(dir.path(), "file copy.txt")
+        let made = change(.NewFolder(dir.path().clone()))
+        assert made.error.is_empty() && !made.undo.is_empty()
+        let moved = change(.Move { paths: [file.clone()], dest: made.paths[0].clone() })
+        assert moved.error.is_empty() && !exists(file)
+        let restored = change(.Undo(moved.undo.clone()))
+        assert restored.error.is_empty() && exists(file)
+        let rejected = change(.Copy { paths: [dir.path().clone()], dest: made.paths[0].clone() })
+        assert !rejected.error.is_empty()
+        assert !validate_name("..").is_empty() && !validate_name("nested/name").is_empty()
+    }
+}

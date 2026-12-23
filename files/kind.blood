@@ -1,0 +1,75 @@
+namespace haven_files
+
+pub fn kind_label(entry: Entry) -> str {
+    if entry.is_dir {
+        if entry.ext == "app" { return "Application" }
+        if entry.is_package { return "${std.text.upper(entry.ext)} package" }
+        return "Folder"
+    }
+    kind_for_ext(entry.ext)
+}
+
+pub fn kind_for_ext(ext: str) -> str {
+    match ext {
+        "rs" => "Rust source"
+        "py" => "Python script"
+        "js" | "mjs" | "cjs" => "JavaScript"
+        "ts" | "mts" => "TypeScript"
+        "tsx" | "jsx" => "React component"
+        "json" => "JSON"
+        "toml" => "TOML"
+        "yaml" | "yml" => "YAML"
+        "md" | "markdown" => "Markdown"
+        "txt" => "Plain text"
+        "sh" | "bash" | "zsh" => "Shell script"
+        "go" => "Go source"
+        "c" => "C source"
+        "h" => "C header"
+        "cpp" | "cc" | "cxx" => "C++ source"
+        "hpp" => "C++ header"
+        "swift" => "Swift source"
+        "lua" => "Lua script"
+        "html" | "htm" => "HTML document"
+        "css" => "CSS stylesheet"
+        "xml" => "XML document"
+        "csv" => "CSV document"
+        "pdf" => "PDF document"
+        "png" => "PNG image"
+        "jpg" | "jpeg" => "JPEG image"
+        "gif" => "GIF image"
+        "webp" => "WebP image"
+        "heic" => "HEIC image"
+        "svg" => "SVG image"
+        "tiff" | "tif" => "TIFF image"
+        "bmp" => "BMP image"
+        "ico" | "icns" => "Icon"
+        "mp3" => "MP3 audio"
+        "wav" => "WAV audio"
+        "flac" => "FLAC audio"
+        "m4a" => "MPEG-4 audio"
+        "mp4" | "m4v" => "MPEG-4 movie"
+        "mov" => "QuickTime movie"
+        "mkv" => "Matroska video"
+        "zip" => "ZIP archive"
+        "gz" | "tgz" => "Gzip archive"
+        "tar" => "Tar archive"
+        "dmg" => "Disk image"
+        "docx" | "doc" => "Word document"
+        "xlsx" | "xls" => "Excel spreadsheet"
+        "pptx" | "ppt" => "PowerPoint presentation"
+        "xaml" => "XAML document"
+        "lock" => "Lock file"
+        "log" => "Log file"
+        "" => "Document"
+        _ => "${std.text.upper(ext)} file"
+    }
+}
+
+pub fn is_image_ext(ext: str) -> bool {
+    match ext {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "svg" | "ico"
+        | "heic" | "heif" | "avif" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf"
+        | "orf" | "rw2" | "psd" | "jp2" | "exr" | "tga" => true
+        _ => false
+    }
+}
