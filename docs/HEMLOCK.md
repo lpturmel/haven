@@ -22,14 +22,16 @@ scripts/bundle-macos.sh --locked
 swiftc -O scripts/hemlock-compare.swift -o target/hemlock-compare
 old=../haven-original/target/bundle/Haven.app
 new=target/bundle/Haven.app
-target/hemlock-compare "$old" "$new" --out target/parity
+target/hemlock-compare "$old" "$new" --out target/parity --paired-captures --settle-ms 1700
 target/hemlock-compare "$old" "$new" --out target/perf --metrics-only \
     --views list,overflow --tabs 20 --warmups 1 --runs 7 --settle-ms 1200
 target/hemlock-compare "$old" "$new" --out target/large --metrics-only \
     --views list --extra-files 10000 --warmups 1 --runs 7 --settle-ms 2000
 ```
 
-Choose new output directories for each run. The harness alternates launch order within each pair and reports medians. Launch time ends when the window becomes visible to WindowServer. RSS is sampled once after the requested settling time. These measurements cannot establish the time to first completed paint, frame rate or peak memory.
+Choose new output directories for each run. With `--paired-captures` the two builds launch together to minimize changes to the live volume readings. The harness reports image differences only in this mode. For performance measurements it starts one application at a time, alternates order within each pair and reports medians.
+
+Launch time ends when the window becomes visible to WindowServer. After the requested settling time, `proc_pid_rusage` samples resident memory, physical footprint and cumulative user plus system CPU time. Physical footprint is macOS’s estimate of memory charged to the process. RSS also counts shared resident pages. These measurements cannot establish the time to first completed paint, frame rate or peak memory.
 
 ## CPU scene measurements
 

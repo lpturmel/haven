@@ -750,6 +750,10 @@ impl Frame {
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
+        // Test selectors describe this frame. A recycled frame can contain
+        // row IDs from an entirely different virtual viewport.
+        #[cfg(any(test, feature = "test-support"))]
+        self.debug_bounds.clear();
         self.focus = None;
 
         #[cfg(any(feature = "inspector", debug_assertions))]

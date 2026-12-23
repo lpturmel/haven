@@ -4,13 +4,14 @@
 //
 // swiftc -O scripts/hemlock-compare.swift -o target/hemlock-compare
 // target/hemlock-compare ../baseline/target/bundle/Haven.app target/bundle/Haven.app \
-//   --out target/parity
+//   --out target/parity --paired-captures --settle-ms 1700
 // target/hemlock-compare ../baseline/target/bundle/Haven.app target/bundle/Haven.app \
 //   --out target/perf --metrics-only --views list,overflow --tabs 20 --warmups 1 --runs 7
 //
 // Timings span the launch request through discovery of the first on-screen
-// window, including Launch Services. This is not a first-paint or FPS metric.
-// RSS is sampled after the same settling time for each launch, not peak RSS.
+// window, including Launch Services. This includes scheduling delays.
+// Sample RSS, physical footprint and total CPU time after the same delay.
+// Paired captures start both apps together and omit performance samples.
 // Exact pixel comparison includes alpha and live free-space text. A nonzero
 // diff merits inspection, even if only the value on a drive has changed.
 // Exit 0 for a successful run, 1 for pixel mismatches, 2 for harness errors.
@@ -21,7 +22,7 @@ import ImageIO
 
 let help = """
 Usage: hemlock-compare BASELINE.app [CANDIDATE.app] --out NEW_DIRECTORY
-  [--views list,grid,columns,start,settings,narrow,overflow] [--metrics-only]
+  [--views list,grid,columns,start,settings,narrow,overflow] [--metrics-only | --paired-captures]
   [--runs 1] [--warmups 0] [--tabs 20] [--extra-files 0] [--settle-ms 2000]
 """
 
@@ -34,7 +35,7 @@ struct Options {
     static let all = ["list", "grid", "columns", "start", "settings", "narrow", "overflow"]
     var apps: [URL] = []
     var views = all
-    var captures = true
+    var captures = true, paired = false
     var runs = 1, warmups = 0, tabs = 20, extraFiles = 0, settle = 2000
     let output: URL
 
@@ -54,6 +55,7 @@ struct Options {
             case "--out": destination = try value()
             case "--views": views = try value().components(separatedBy: ",")
             case "--metrics-only": captures = false
+            case "--paired-captures": paired = true
             case "--runs": runs = try number(1...100)
             case "--warmups": warmups = try number(0...20)
             case "--tabs": tabs = try number(1...100)
@@ -69,6 +71,7 @@ struct Options {
             }
         }
         guard let destination, (1...2).contains(apps.count),
+              !paired || (captures && apps.count == 2 && warmups == 0),
               views.allSatisfy(Self.all.contains), Set(views).count == views.count
         else { throw Failure(help) }
         output = URL(fileURLWithPath: destination, isDirectory: true).standardizedFileURL
@@ -191,61 +194,75 @@ struct Sample: Codable {
     let launchToWindowMs: Double, residentBytes: UInt64, footprintBytes: UInt64, cpuMs: Double
 }
 
-func measure(_ app: URL, _ label: String, _ view: String, _ run: Int,
-             _ opts: Options, _ fixture: Fixture, _ root: URL, _ image: URL?) throws -> Sample {
+// One pending launch per requested bundle. For exact image comparisons the
+// two apps can start together so free-space labels sample the same disk state.
+// Throughput and launch metrics always run sequentially.
+final class Instance {
+    let app: URL, existing: Set<pid_t>, start: TimeInterval
+    var running: NSRunningApplication?, error: Error?
+    var stopped = false
+
+    init(_ app: URL, _ config: NSWorkspace.OpenConfiguration) {
+        self.app = app
+        existing = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "dev.haven.app")
+            .map { $0.processIdentifier })
+        start = ProcessInfo.processInfo.systemUptime
+        NSWorkspace.shared.openApplication(at: app, configuration: config) { instance, failure in
+            DispatchQueue.main.async {
+                if let instance, !self.existing.contains(instance.processIdentifier),
+                   instance.executableURL?.resolvingSymlinksInPath().path == binary(app).path {
+                    self.running = instance
+                    if self.stopped { self.stop() }
+                } else {
+                    self.error = failure ?? Failure("Expected a new Haven instance from \(app.path)")
+                }
+            }
+        }
+    }
+
+    func stop() {
+        stopped = true
+        guard let running, !running.isTerminated else { return }
+        kill(running.processIdentifier, SIGTERM)
+        let stop = ProcessInfo.processInfo.systemUptime + 3
+        while !running.isTerminated && ProcessInfo.processInfo.systemUptime < stop {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        if !running.isTerminated { running.forceTerminate() }
+    }
+
+    func measure(_ label: String, _ view: String, _ run: Int, _ opts: Options, _ image: URL?) throws -> Sample {
+        let deadline = start + 30
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if let error { throw error }
+            if let running {
+                guard !running.isTerminated else { throw Failure("Haven closed during \(view)") }
+                let pid = running.processIdentifier
+                if let id = windowID(pid, settings: view == "settings") {
+                    let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: Double(opts.settle) / 1000))
+                    guard !running.isTerminated, windowID(pid, settings: view == "settings") == id
+                    else { throw Failure("Haven closed or replaced its window during \(view)") }
+                    let usage = try usage(pid)
+                    if let image { try capture(id: id, to: image) }
+                    return Sample(label: label, view: view, run: run, launchToWindowMs: elapsed,
+                                  residentBytes: usage.resident, footprintBytes: usage.footprint, cpuMs: usage.cpuMs)
+                }
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
+        }
+        throw Failure("No \(view) window from \(app.path)")
+    }
+}
+
+func configuration(_ fixture: Fixture, _ view: String, _ opts: Options, _ root: URL) throws -> NSWorkspace.OpenConfiguration {
     let config = NSWorkspace.OpenConfiguration()
     config.createsNewApplicationInstance = true
     config.addsToRecentItems = false
     config.activates = false
     config.promptsUserIfNeeded = false
     config.environment = try fixture.configure(root.appendingPathComponent(UUID().uuidString), view, opts.tabs)
-    let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "dev.haven.app")
-        .map { $0.processIdentifier }
-    let workspace = NSWorkspace.shared
-    var started: NSRunningApplication?, error: Error?
-    let start = ProcessInfo.processInfo.systemUptime
-    workspace.openApplication(at: app, configuration: config) { running, failure in
-        // NSWorkspace completes on a concurrent queue. Serialize this state
-        // with the main run loop that polls for the new window below.
-        DispatchQueue.main.async {
-            started = running
-            error = failure
-        }
-    }
-    let deadline = start + 20
-    while started == nil && error == nil && ProcessInfo.processInfo.systemUptime < deadline {
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.002))
-    }
-    if let error { throw error }
-    guard let running = started, !existing.contains(running.processIdentifier),
-          running.executableURL?.resolvingSymlinksInPath().path == binary(app).path
-    else { throw Failure("Expected a new Haven instance from \(app.path)") }
-    let pid = running.processIdentifier
-    defer {
-        // Only signal the specific process launched by this measurement.
-        if !running.isTerminated {
-            kill(pid, SIGTERM)
-            let stop = ProcessInfo.processInfo.systemUptime + 3
-            while !running.isTerminated && ProcessInfo.processInfo.systemUptime < stop {
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
-            }
-            if !running.isTerminated { running.forceTerminate() }
-        }
-    }
-    while !running.isTerminated && ProcessInfo.processInfo.systemUptime < deadline {
-        if let id = windowID(pid, settings: view == "settings") {
-            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: Double(opts.settle) / 1000))
-            guard !running.isTerminated, windowID(pid, settings: view == "settings") == id
-            else { throw Failure("Haven closed or replaced its window during \(view)") }
-            let usage = try usage(pid)
-            if let image { try capture(id: id, to: image) }
-            return Sample(label: label, view: view, run: run, launchToWindowMs: elapsed, residentBytes: usage.resident,
-                          footprintBytes: usage.footprint, cpuMs: usage.cpuMs)
-        }
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
-    }
-    throw Failure("No \(view) window from PID \(pid)")
+    return config
 }
 
 struct Difference: Codable {
@@ -293,6 +310,7 @@ struct Median: Codable {
 }
 
 struct Report: Codable {
+    let pairedCaptures: Bool
     let runs: Int, warmups: Int, settleMs: Int, overflowTabs: Int, extraFiles: Int
     let executableBytes: [String: Int]
     var samples: [Sample] = []
@@ -322,7 +340,7 @@ func runComparison(_ opts: Options) throws -> Int32 {
         sizes[label] = size
         print("\(label) executable \(size) bytes")
     }
-    var report = Report(runs: opts.runs, warmups: opts.warmups, settleMs: opts.settle,
+    var report = Report(pairedCaptures: opts.paired, runs: opts.runs, warmups: opts.warmups, settleMs: opts.settle,
                         overflowTabs: opts.tabs, extraFiles: opts.extraFiles, executableBytes: sizes)
     let destination = opts.output.appendingPathComponent("report.json")
     for (index, view) in opts.views.enumerated() {
@@ -330,15 +348,22 @@ func runComparison(_ opts: Options) throws -> Int32 {
             func image(_ label: String) -> URL { opts.output.appendingPathComponent("\(view)-\(run)-\(label).png") }
             // Alternate which implementation goes first to reduce order effects.
             let order = (index + run).isMultiple(of: 2) ? Array(apps.reversed()) : apps
-            for (label, app) in order {
-                let capture = opts.captures && run > 0 ? image(label) : nil
-                let s = try autoreleasepool {
-                    try measure(app, label, view, run, opts, fixture, root, capture)
+            let groups = opts.paired ? [order] : order.map { [$0] }
+            for group in groups {
+                let configs = try group.map { _ in try configuration(fixture, view, opts, root) }
+                let launches = zip(group, configs).map { Instance($0.0.1, $0.1) }
+                defer { launches.forEach { $0.stop() } }
+                for ((label, _), instance) in zip(group, launches) {
+                    let capture = opts.captures && run > 0 ? image(label) : nil
+                    let s = try autoreleasepool {
+                        try instance.measure(label, view, run, opts, capture)
+                    }
+                    if opts.paired { continue }
+                    if run > 0 { report.samples.append(s) }
+                    print("\(view) \(label) \(run > 0 ? "run \(run)" : "warmup") " +
+                          String(format: "%.1f ms, %.2f MiB RSS", s.launchToWindowMs, Double(s.residentBytes) / 1_048_576))
+                    fflush(stdout)
                 }
-                if run > 0 { report.samples.append(s) }
-                print("\(view) \(label) \(run > 0 ? "run \(run)" : "warmup") " +
-                      String(format: "%.1f ms, %.2f MiB RSS", s.launchToWindowMs, Double(s.residentBytes) / 1_048_576))
-                fflush(stdout)
             }
             if opts.captures && run > 0 && apps.count == 2 {
                 let diff = try compare(image("baseline"), image("candidate"), view, run)
@@ -347,6 +372,7 @@ func runComparison(_ opts: Options) throws -> Int32 {
             }
             try writeJSON(report, to: destination)
         }
+        if opts.paired { fflush(stdout); continue }
         for (label, _) in apps {
             let samples = report.samples.filter { $0.label == label && $0.view == view }
             let summary = Median(label: label, view: view,
