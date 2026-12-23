@@ -24,6 +24,24 @@ pub shareable extern service Darwin {
     fn workspace(cls: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8>
     @objc("activateFileViewerSelectingURLs:")
     fn reveal(workspace: std.ffi.Ptr<u8>, urls: std.ffi.Ptr<u8>)
+    @objc_class("NSUserDefaults")
+    fn defaults_class() -> std.ffi.Ptr<u8>
+    @objc("standardUserDefaults")
+    fn defaults(cls: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8>
+    @objc("stringForKey:")
+    fn preference(defaults: std.ffi.Ptr<u8>, key: u64) -> u64
+    @objc("volatileDomainForName:")
+    fn arguments(defaults: std.ffi.Ptr<u8>, name: u64) -> u64
+    @objc("setVolatileDomain:forName:")
+    fn set_arguments(defaults: std.ffi.Ptr<u8>, values: u64, name: u64)
+    @objc_class("NSMutableDictionary")
+    fn dictionary_class() -> std.ffi.Ptr<u8>
+    @objc("dictionary")
+    fn dictionary(cls: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8>
+    @objc("addEntriesFromDictionary:")
+    fn copy_entries(dictionary: std.ffi.Ptr<u8>, source: u64)
+    @objc("setObject:forKey:")
+    fn set_entry(dictionary: std.ffi.Ptr<u8>, value: u64, key: u64)
     @objc_class("NSMutableArray")
     fn array_class() -> std.ffi.Ptr<u8>
     @objc("array")
