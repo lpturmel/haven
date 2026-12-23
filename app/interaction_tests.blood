@@ -490,9 +490,32 @@ test "Finder requests from a filtered selection and a context menu report missin
             assert d.s.menu.is_empty() && d.s.menu_reveal.is_empty()
             d.reply(jobs)
             assert d.s.message.contains("Finder") && d.s.prefs.history.is_empty()
+            d.s.select(jobs,0,.Only)
+            d.s.action(jobs,.Reveal,hemlock.native.Window.empty(),false)
+            d.s.activate(jobs,.NewTab)
+            d.s.message = "Current status"
+            d.reply(jobs)
+            assert d.s.message == "Current status"
             jobs.stop()
             std.tasks.Task.join_ok(move worker)
         }
         jobs.release()
     }
+}
+
+test "Show in Finder preserves the selection while refreshing or restoring a tab" {
+    let jobs = haven_files.Jobs.at("/sample","")
+    let s = restore(haven_files.AppState { preview_visible:false },"/sample",["/sample","/other"])
+    s.accept(0,haven_files.Listing { entries:[
+        haven_files.Entry { path:"/sample/B.txt",name:"B.txt" }
+    ] })
+    s.select(jobs,0,.Only)
+    s.refresh(jobs)
+    assert s.loading && s.order.is_empty() && s.finder_selection() == ["/sample/B.txt"]
+    s.activate(jobs,.Tab(1))
+    assert s.finder_selection() == ["/other"]
+    s.activate(jobs,.Tab(0))
+    assert s.finder_selection() == ["/sample/B.txt"]
+    jobs.stop()
+    jobs.release()
 }

@@ -53,7 +53,9 @@ fn Workspace.finder_selection(s:Workspace) -> Vec<str> {
         if s.highlighted<s.matches.len() { return [s.matches[s.highlighted].path.clone()] }
         return []
     }
-    let paths = s.selected_paths()
+    // A watcher refresh clears the rows until the replacement listing
+    // arrives. The pending paths still identify the user's selection.
+    let paths = if s.loading { s.pending.clone() } else { s.selected_paths() }
     let tab = s.tabs[s.active]
     if paths.is_empty() && !tab.path.is_empty() && tab.tag.is_empty() { paths.push(tab.path.clone()) }
     move paths

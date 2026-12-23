@@ -8,7 +8,7 @@ pub enum Job {
     Tagged { id: u64, name: str }
     Resolve { id: u64, input: str, cwd: str }
     Open { path: str, mode: str, app: str }
-    Reveal(Vec<str>)
+    Reveal { id: u64, paths: Vec<str> }
     Eject(str)
     Change { id: u64, operation: Operation }
     Preview { id: u64, path: str }
@@ -27,6 +27,7 @@ pub enum Reply {
     Size { id: u64, row: u32, bytes: Option<u64> }
     Resolved { id: u64, path: str, select: str }
     Opened(str)
+    RevealError { id: u64, message: str }
     Ejected(str)
     Changed { id: u64, result: Change }
     Preview { id: u64, preview: Preview }
@@ -153,7 +154,7 @@ priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc
         .Tagged { id, name } => .Listed { id, listing: tagged(name) }
         .Resolve { id, input, cwd } => resolve_location(id, input, cwd, j.home)
         .Open { path, mode, app } => open_item(path, mode, app)
-        .Reveal(paths) => reveal_in_finder(paths)
+        .Reveal { id, paths } => reveal_in_finder(id, paths)
         .Eject(mount) => eject(mount)
         .Change { id, operation } => .Changed { id, result: change(operation) }
         .Preview { id, path } => .Preview { id, preview: preview(path) }

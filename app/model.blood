@@ -150,6 +150,7 @@ struct Workspace {
     editor: hemlock.Editor = hemlock.Editor {}
     menu: Vec<Action> = []
     menu_reveal: Vec<str> = []
+    reveal_id: u64 = 0
     mx: f32 = 0.0
     my: f32 = 0.0
     highlighted: u64 = 0
@@ -218,6 +219,7 @@ fn Workspace.preference(mut s: Workspace) {
 
 fn Workspace.reset_ui(mut s: Workspace) {
     // In-flight replies may still record undo, but must never edit the next tab.
+    s.reveal_id += 1
     s.resolution += 1
     s.completion_id += 1
     s.preview_id += 1

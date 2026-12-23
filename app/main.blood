@@ -86,6 +86,10 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
         .Preview { id,preview } => { if id==s.preview_id { s.preview = move preview } }
         .Completed { id,candidates } => { if id==s.completion_id { s.completions = move candidates } }
         .Changes { id, .. } => { if id==s.request { s.invalidate_images=true; s.refresh(jobs) } }
+        .RevealError { id,message } => {
+            if id!=s.reveal_id { return }
+            s.message = move message
+        }
         .Error(message) => s.message = move message
         _ => { return }
     }

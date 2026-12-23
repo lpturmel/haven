@@ -253,9 +253,10 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
         let paths = if s.menu.is_empty() { s.finder_selection() } else { std.mem.replace(mut s.menu_reveal, []) }
         s.close_menu()
         if s.field==.Palette { s.field=.None }
-        s.message = ""
+        s.reveal_id += 1
+        s.message = if paths.is_empty() { "Select an item to show in Finder" } else { "" }
         s.dirty = true
-        if !paths.is_empty() { jobs.submit(.Reveal(move paths)) }
+        if !paths.is_empty() { jobs.submit(.Reveal { id:s.reveal_id, paths:move paths }) }
         return
     }
     let at = s.active

@@ -59,14 +59,14 @@ priv fn finder_urls(paths: [str]) -> std.ffi.Ptr<u8> needs { Darwin, std.os.Libc
     urls
 }
 
-priv fn reveal_in_finder(paths: [str]) -> Reply needs { Darwin, std.os.Libc } {
+priv fn reveal_in_finder(id: u64, paths: [str]) -> Reply needs { Darwin, std.os.Libc } {
     let pool = Darwin.pool()
     defer Darwin.pop(pool)
     let urls = finder_urls(paths)
     let found = Darwin.count(urls.raw()).to_u64()
-    if found == 0 { return .Error("No items available to show in Finder") }
+    if found == 0 { return .RevealError { id, message:"No items available to show in Finder" } }
     Darwin.reveal(Darwin.workspace(Darwin.workspace_class()), urls)
-    if found < paths.len() { return .Error("Some items were unavailable to show in Finder") }
+    if found < paths.len() { return .RevealError { id, message:"Some items were unavailable to show in Finder" } }
     // Revealing a selection must not add it to the history of opened files.
     .Unchanged
 }
@@ -247,6 +247,6 @@ test "Finder receives literal file URLs for multiple folders, bundles, files and
             defer Darwin.release(text)
             assert cf_text(text) == paths[i]
         }
-        assert reveal_in_finder([missing.clone()]) is .Error(_)
+        assert reveal_in_finder(7,[missing.clone()]) is .RevealError { id:7, .. }
     }
 }
