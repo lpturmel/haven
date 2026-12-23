@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use collections::FxHashMap;
 use derive_more::{Deref, DerefMut};
-use etagere::AtlasAllocator;
+use etagere::{AtlasAllocator, BucketedAtlasAllocator};
 use metal::Device;
 use parking_lot::Mutex;
 use std::borrow::Cow;
@@ -44,8 +44,7 @@ impl MetalAtlas {
             let index = id.index as usize;
             let slot = &mut textures.textures[index];
             let texture = slot.as_mut().expect("retired tiles keep their page alive");
-            texture.allocator.deallocate(tile.tile_id.into());
-            if texture.allocator.is_empty() {
+            if texture.release(tile) {
                 *slot = None;
                 textures.free_list.push(index);
             }
@@ -172,7 +171,14 @@ impl MetalAtlasState {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
                 kind,
             },
-            allocator: AtlasAllocator::new(size.into()),
+            allocator: match kind {
+                AtlasTextureKind::Monochrome => {
+                    PageAllocator::Glyphs(BucketedAtlasAllocator::new(size.into()))
+                }
+                AtlasTextureKind::Polychrome => {
+                    PageAllocator::Images(AtlasAllocator::new(size.into()))
+                }
+            },
             metal_texture: AssertSend(metal_texture),
         };
 
@@ -197,17 +203,26 @@ impl MetalAtlasState {
     }
 }
 
+// Glyph coordinates affect Metal's interpolation at the subpixel level.
+// Preserve the original bucket layout for glyphs, but allow independent
+// deallocation of images so a single permanent icon cannot pin a bucket.
+enum PageAllocator {
+    Glyphs(BucketedAtlasAllocator),
+    Images(AtlasAllocator),
+}
+
 struct MetalAtlasTexture {
     id: AtlasTextureId,
-    // Track per-tile allocations so a permanent icon never pins an entire
-    // bucket of thumbnails that have already been evicted.
-    allocator: AtlasAllocator,
+    allocator: PageAllocator,
     metal_texture: AssertSend<metal::Texture>,
 }
 
 impl MetalAtlasTexture {
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
-        let allocation = self.allocator.allocate(size.into())?;
+        let allocation = match &mut self.allocator {
+            PageAllocator::Glyphs(a) => a.allocate(size.into()),
+            PageAllocator::Images(a) => a.allocate(size.into()),
+        }?;
         let tile = AtlasTile {
             texture_id: self.id,
             tile_id: allocation.id.into(),
@@ -218,6 +233,20 @@ impl MetalAtlasTexture {
             padding: 0,
         };
         Some(tile)
+    }
+
+    fn release(&mut self, tile: AtlasTile) -> bool {
+        let id = tile.tile_id.into();
+        match &mut self.allocator {
+            PageAllocator::Glyphs(a) => {
+                a.deallocate(id);
+                a.is_empty()
+            }
+            PageAllocator::Images(a) => {
+                a.deallocate(id);
+                a.is_empty()
+            }
+        }
     }
 
     fn upload(&self, bounds: Bounds<DevicePixels>, bytes: &[u8]) {

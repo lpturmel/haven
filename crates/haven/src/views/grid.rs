@@ -73,6 +73,7 @@ pub fn render(tab: &mut Tab, placeholder: Option<AnyElement>, cx: &mut Context<T
                     .collect::<Vec<_>>()
             }),
         )
+        .with_fixed_item_height(px(grid.tile_height))
         .track_scroll(tab.scroll.clone())
         .size_full()
         .pt(px(8.))

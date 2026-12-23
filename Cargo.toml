@@ -41,5 +41,16 @@ opt-level = 3
 [profile.release.package.haven-core]
 opt-level = 3
 
+# Keep syntax highlighting throughput close to the original speed profile.
+# The large generated grammar tables still build with opt-level "s".
+[profile.release.package.haven-highlight]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.tree-sitter-highlight]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 2

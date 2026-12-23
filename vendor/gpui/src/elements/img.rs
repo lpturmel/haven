@@ -579,6 +579,31 @@ impl Asset for ImageDecoder {
     }
 }
 
+// HAVEN PATCH: a grid can encounter FIFOs and links to special files.
+// Open without waiting for a writer, then validate the opened descriptor.
+// Checking a path before opening would race with renames in a live directory.
+fn read_image_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular image file",
+        ));
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(meta.len().min(64 * 1024 * 1024) as usize)?;
+    io::Read::read_to_end(&mut file, &mut data)?;
+    Ok(data)
+}
+
 /// An image loader for the GPUI asset system
 #[derive(Clone)]
 pub enum ImageAssetLoader {}
@@ -598,7 +623,7 @@ impl Asset for ImageAssetLoader {
         let asset_source = cx.asset_source().clone();
         async move {
             let bytes = match source.clone() {
-                Resource::Path(uri) => fs::read(uri.as_ref())?,
+                Resource::Path(uri) => read_image_file(uri.as_ref())?,
                 Resource::Uri(uri) => {
                     let mut response = client
                         .get(uri.as_ref(), ().into(), true)

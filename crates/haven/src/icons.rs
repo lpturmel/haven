@@ -91,6 +91,16 @@ fn decode_png(png: &[u8]) -> Option<(Arc<RenderImage>, usize)> {
 
 impl Global for IconCache {}
 
+#[cfg(test)]
+pub fn active_file_images(cx: &App) -> usize {
+    cx.global::<IconCache>()
+        .files
+        .slots
+        .values()
+        .filter(|s| s.users > 0)
+        .count()
+}
+
 // Full-resolution grid and preview images used to live indefinitely in the
 // generic asset cache. All windows now share their decodes. A frame holding
 // an image always takes precedence over this soft resident-byte budget.
@@ -495,6 +505,21 @@ mod tests {
         assert_eq!(files.bytes, FAILED_ENTRY_COST);
         files.trim(0);
         assert_eq!(files.slots.len(), MAX_DECODES);
+    }
+
+    #[cfg(unix)]
+    #[haven_ui::test]
+    async fn image_links_to_special_files_are_rejected(cx: &mut haven_ui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.png");
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        let load = cx.update(|cx| {
+            let job = ImgResourceLoader::load(Resource::Path(path.into()), cx);
+            cx.background_executor().spawn(job)
+        });
+        assert!(
+            matches!(load.await, Err(ImageCacheError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
     }
 
     #[haven_ui::test]

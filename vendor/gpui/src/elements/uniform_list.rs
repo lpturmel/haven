@@ -41,6 +41,7 @@ where
     UniformList {
         item_count,
         item_to_measure_index: 0,
+        fixed_item_height: None,
         render_items: Box::new(render_range),
         decorations: Vec::new(),
         interactivity: Interactivity {
@@ -58,6 +59,7 @@ where
 pub struct UniformList {
     item_count: usize,
     item_to_measure_index: usize,
+    fixed_item_height: Option<Pixels>,
     render_items: Box<
         dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>,
     >,
@@ -610,6 +612,16 @@ impl<T: UniformListDecoration + 'static> UniformListDecoration for Entity<T> {
 }
 
 impl UniformList {
+    /// Supply the exact stride for a full-width list. Avoids building
+    /// offscreen row zero during layout and prepaint, which would otherwise
+    /// keep its decoded images alive. Intrinsic horizontal sizing still
+    /// measures its chosen row.
+    pub fn with_fixed_item_height(mut self, height: Pixels) -> Self {
+        assert!(height.0.is_finite() && height > Pixels::ZERO);
+        self.fixed_item_height = Some(height);
+        self
+    }
+
     /// Selects a specific list item for measurement.
     pub fn with_width_from_item(mut self, item_index: Option<usize>) -> Self {
         self.item_to_measure_index = item_index.unwrap_or(0);
@@ -655,6 +667,15 @@ impl UniformList {
     ) -> Size<Pixels> {
         if self.item_count == 0 {
             return Size::default();
+        }
+
+        if let Some(height) = self.fixed_item_height
+            && matches!(
+                self.horizontal_sizing_behavior,
+                ListHorizontalSizingBehavior::FitList
+            )
+        {
+            return size(list_width.unwrap_or_default(), height);
         }
 
         let item_ix = cmp::min(self.item_to_measure_index, self.item_count - 1);

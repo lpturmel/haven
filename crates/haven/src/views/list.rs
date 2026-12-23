@@ -119,6 +119,7 @@ pub fn render(tab: &mut Tab, placeholder: Option<AnyElement>, cx: &mut Context<T
                 range.map(|ix| row(tab, ix, cols, cx)).collect::<Vec<_>>()
             }),
         )
+        .with_fixed_item_height(px(cols.row))
         .track_scroll(tab.scroll.clone())
         .size_full()
         .px(px(cols.inset - cols.row_pad))

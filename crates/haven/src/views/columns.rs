@@ -49,6 +49,7 @@ pub fn render(tab: &mut Tab, window: &mut Window, cx: &mut Context<Tab>) -> AnyE
             range.map(|ix| current_row(tab, ix, cx)).collect::<Vec<_>>()
         }),
     )
+    .with_fixed_item_height(px(ROW_H))
     .track_scroll(tab.scroll.clone())
     .size_full()
     .px(px(6.))
@@ -155,6 +156,7 @@ fn static_column(
                         .collect::<Vec<_>>()
                 }),
             )
+            .with_fixed_item_height(px(ROW_H))
             .size_full()
             .px(px(6.))
             .py(px(4.)),

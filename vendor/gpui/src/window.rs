@@ -3195,9 +3195,11 @@ impl Window {
                 frame_index,
             };
 
-            self.sprite_atlas.remove(&params.clone().into());
+            self.sprite_atlas.remove(&params.into());
         }
-
+        // A lease can expire just after presentation. Submit one more frame
+        // to let Metal fence and reclaim these tiles, even when input is idle.
+        self.needs_present.set(true);
         Ok(())
     }
 

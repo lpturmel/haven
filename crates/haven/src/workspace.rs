@@ -3021,6 +3021,32 @@ mod tests {
     }
 
     #[haven_ui::test]
+    async fn grid_does_not_pin_an_offscreen_first_row(cx: &mut TestAppContext) {
+        init(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        image::RgbaImage::new(4, 4)
+            .save(root.join("first.png"))
+            .unwrap();
+        for i in 0..150 {
+            std::fs::write(root.join(format!("row-{i:04}.txt")), b"sample").unwrap();
+        }
+        let (_ws, cx) = open(cx, Location::Dir(root));
+        cx.simulate_resize(haven_ui::size(px(900.), px(560.)));
+        cx.update(|window, _| window.activate_window());
+        draw2(cx);
+        cx.simulate_keystrokes("cmd-alt-2");
+        draw2(cx);
+        assert!(cx.debug_bounds("grid-row-0").is_some());
+        cx.update(|_, cx| assert_eq!(crate::icons::active_file_images(cx), 1));
+        cx.simulate_keystrokes("end");
+        draw2(cx);
+        assert!(cx.debug_bounds("grid-row-0").is_none());
+        assert!(cx.debug_bounds("grid-row-150").is_some());
+        cx.update(|_, cx| assert_eq!(crate::icons::active_file_images(cx), 0));
+    }
+
+    #[haven_ui::test]
     async fn virtual_wheel_and_context_menu(cx: &mut TestAppContext) {
         use haven_ui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TouchPhase, point};
         let (_dir, ws, tab, cx) = virtual_window(cx);

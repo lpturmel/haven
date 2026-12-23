@@ -158,13 +158,22 @@ func windowID(_ pid: pid_t, settings: Bool) -> Int? {
     return nil
 }
 
-func rss(_ pid: pid_t) throws -> UInt64 {
-    var info = proc_taskinfo()
-    let n = Int32(MemoryLayout.size(ofValue: info))
-    guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, n) == n else {
-        throw Failure("Cannot read RSS for PID \(pid)")
+// Capture resident size, physical footprint and process CPU together.
+// The CPU counters in rusage_info_v2 use Mach absolute time units.
+func usage(_ pid: pid_t) throws -> (resident: UInt64, footprint: UInt64, cpuMs: Double) {
+    var info = rusage_info_v2()
+    let status = withUnsafeMutablePointer(to: &info) { ptr in
+        ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+        }
     }
-    return info.pti_resident_size
+    var scale = mach_timebase_info_data_t()
+    guard status == 0, mach_timebase_info(&scale) == KERN_SUCCESS, scale.denom != 0 else {
+        throw Failure("Cannot read resource usage for PID \(pid)")
+    }
+    let ticks = Double(info.ri_user_time) + Double(info.ri_system_time)
+    let ms = ticks * Double(scale.numer) / Double(scale.denom) / 1_000_000
+    return (info.ri_resident_size, info.ri_phys_footprint, ms)
 }
 
 func capture(id: Int, to image: URL) throws {
@@ -179,7 +188,7 @@ func capture(id: Int, to image: URL) throws {
 
 struct Sample: Codable {
     let label: String, view: String, run: Int
-    let launchToWindowMs: Double, residentBytes: UInt64
+    let launchToWindowMs: Double, residentBytes: UInt64, footprintBytes: UInt64, cpuMs: Double
 }
 
 func measure(_ app: URL, _ label: String, _ view: String, _ run: Int,
@@ -229,9 +238,10 @@ func measure(_ app: URL, _ label: String, _ view: String, _ run: Int,
             RunLoop.current.run(until: Date(timeIntervalSinceNow: Double(opts.settle) / 1000))
             guard !running.isTerminated, windowID(pid, settings: view == "settings") == id
             else { throw Failure("Haven closed or replaced its window during \(view)") }
-            let memory = try rss(pid)
+            let usage = try usage(pid)
             if let image { try capture(id: id, to: image) }
-            return Sample(label: label, view: view, run: run, launchToWindowMs: elapsed, residentBytes: memory)
+            return Sample(label: label, view: view, run: run, launchToWindowMs: elapsed, residentBytes: usage.resident,
+                          footprintBytes: usage.footprint, cpuMs: usage.cpuMs)
         }
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
     }
@@ -279,7 +289,7 @@ func compare(_ left: URL, _ right: URL, _ view: String, _ run: Int) throws -> Di
 }
 
 struct Median: Codable {
-    let label: String, view: String, launchToWindowMs: Double, residentBytes: Double
+    let label: String, view: String, launchToWindowMs: Double, residentBytes: Double, footprintBytes: Double, cpuMs: Double
 }
 
 struct Report: Codable {
@@ -341,10 +351,12 @@ func runComparison(_ opts: Options) throws -> Int32 {
             let samples = report.samples.filter { $0.label == label && $0.view == view }
             let summary = Median(label: label, view: view,
                                  launchToWindowMs: median(samples.map { $0.launchToWindowMs }),
-                                 residentBytes: median(samples.map { Double($0.residentBytes) }))
+                                 residentBytes: median(samples.map { Double($0.residentBytes) }),
+                                 footprintBytes: median(samples.map { Double($0.footprintBytes) }),
+                                 cpuMs: median(samples.map { $0.cpuMs }))
             report.medians.append(summary)
-            print("\(view) \(label) median " + String(format: "%.1f ms, %.2f MiB RSS",
-                  summary.launchToWindowMs, summary.residentBytes / 1_048_576))
+            print("\(view) \(label) median " + String(format: "%.1f ms, %.2f MiB RSS, %.2f MiB footprint, %.1f ms CPU",
+                  summary.launchToWindowMs, summary.residentBytes / 1_048_576, summary.footprintBytes / 1_048_576, summary.cpuMs))
         }
         try writeJSON(report, to: destination)
     }
