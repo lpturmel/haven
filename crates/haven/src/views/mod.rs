@@ -7,11 +7,11 @@ pub mod start;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{
+use haven_core::Entry;
+use haven_ui::{
     AnyElement, App, AppContext, Context, Entity, ExternalPaths, Hsla, InteractiveElement,
     IntoElement, ParentElement, Styled, Window, div, img, px,
 };
-use haven_core::Entry;
 
 use crate::icons::{IconSize, entry_icon};
 use crate::tab::{DraggedFiles, Tab};
@@ -54,7 +54,7 @@ pub struct DragPreview {
     pub label: String,
 }
 
-impl gpui::Render for DragPreview {
+impl haven_ui::Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         div()
@@ -62,14 +62,14 @@ impl gpui::Render for DragPreview {
             .py(px(4.))
             .rounded(px(6.))
             .bg(t.accent)
-            .text_color(gpui::white())
+            .text_color(haven_ui::white())
             .text_size(px(12.))
             .child(self.label.clone())
     }
 }
 
 pub fn drag_preview(files: &DraggedFiles, cx: &mut App) -> Entity<DragPreview> {
-    let label = match files.paths.as_slice() {
+    let label = match files.paths(cx) {
         [one] => one
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -80,20 +80,8 @@ pub fn drag_preview(files: &DraggedFiles, cx: &mut App) -> Entity<DragPreview> {
 }
 
 /// The selection (or the single item under the cursor) as a drag payload.
-pub fn drag_payload(tab: &Tab, ix: usize) -> DraggedFiles {
-    if tab.selection.contains(&ix) {
-        DraggedFiles {
-            paths: tab.selected_paths(),
-        }
-    } else {
-        DraggedFiles {
-            paths: tab
-                .entries
-                .get(ix)
-                .map(|e| vec![e.path.clone()])
-                .unwrap_or_default(),
-        }
-    }
+pub fn drag_payload(tab: &Tab, ix: usize, cx: &Context<Tab>) -> DraggedFiles {
+    DraggedFiles::new(tab, ix, cx)
 }
 
 /// Files dropped on a target.
@@ -115,7 +103,7 @@ fn dropped(paths: Vec<PathBuf>, external: bool, window: &Window) -> Dropped {
     // gpui's cached modifiers miss ⌥ during a drag from another app (Haven
     // isn't active then), so also ask AppKit for the live state.
     let option = window.modifiers().alt || haven_macos::option_key_down();
-    let allows_move = !external || gpui::external_drag_allows_move();
+    let allows_move = !external || haven_ui::external_drag_allows_move();
     Dropped {
         paths,
         copy: must_copy(option, external, allows_move),
@@ -142,7 +130,12 @@ where
         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(highlight))
         .on_drop(cx.listener(move |v, files: &DraggedFiles, window, cx| {
             cx.stop_propagation();
-            internal(v, dropped(files.paths.clone(), false, window), window, cx)
+            internal(
+                v,
+                dropped(files.paths(cx).to_vec(), false, window),
+                window,
+                cx,
+            )
         }))
         .on_drop(cx.listener(move |v, ext: &ExternalPaths, window, cx| {
             cx.stop_propagation();

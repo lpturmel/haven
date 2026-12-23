@@ -2,7 +2,8 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, Length, Pixels, Point, Size, Style, Window,
     point, size,
 };
-use collections::{FxHashMap, FxHashSet};
+use collections::FxHashSet;
+use slotmap::{DefaultKey, SecondaryMap};
 use smallvec::SmallVec;
 use stacksafe::{StackSafe, stacksafe};
 use std::{fmt::Debug, ops::Range};
@@ -29,7 +30,9 @@ struct NodeContext {
 }
 pub struct TaffyLayoutEngine {
     taffy: TaffyTree<NodeContext>,
-    absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
+    // HEMLOCK: reuse Taffy's generational keys. Resolving bounds on
+    // every visible element now needs one indexed lookup per parent.
+    absolute_layout_bounds: SecondaryMap<DefaultKey, Bounds<Pixels>>,
     computed_layouts: FxHashSet<LayoutId>,
 }
 
@@ -41,7 +44,7 @@ impl TaffyLayoutEngine {
         taffy.enable_rounding();
         TaffyLayoutEngine {
             taffy,
-            absolute_layout_bounds: FxHashMap::default(),
+            absolute_layout_bounds: SecondaryMap::new(),
             computed_layouts: FxHashSet::default(),
         }
     }
@@ -171,14 +174,8 @@ impl TaffyLayoutEngine {
             let mut stack = SmallVec::<[LayoutId; 64]>::new();
             stack.push(id);
             while let Some(id) = stack.pop() {
-                self.absolute_layout_bounds.remove(&id);
-                stack.extend(
-                    self.taffy
-                        .children(id.into())
-                        .expect(EXPECT_MESSAGE)
-                        .into_iter()
-                        .map(Into::into),
-                );
+                self.absolute_layout_bounds.remove(id.0.into());
+                stack.extend(self.taffy.child_ids(id.0).map(LayoutId));
             }
         }
 
@@ -232,7 +229,7 @@ impl TaffyLayoutEngine {
     }
 
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
-        if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
+        if let Some(layout) = self.absolute_layout_bounds.get(id.0.into()).copied() {
             return layout;
         }
 
@@ -252,7 +249,7 @@ impl TaffyLayoutEngine {
             let parent_bounds = self.layout_bounds(parent_id.into(), scale_factor);
             bounds.origin += parent_bounds.origin;
         }
-        self.absolute_layout_bounds.insert(id, bounds);
+        self.absolute_layout_bounds.insert(id.0.into(), bounds);
 
         bounds
     }

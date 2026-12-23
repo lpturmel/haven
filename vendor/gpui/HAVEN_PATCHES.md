@@ -1,16 +1,24 @@
-# Vendored gpui 0.2.2 (with Haven patches)
+# haven-ui
 
-This is gpui 0.2.2 from crates.io (`src/`, `build.rs`, `resources/`, `docs/`,
-licence), with the examples dropped. The workspace uses it through
-`[patch.crates-io]` in the root `Cargo.toml`. It is excluded from the
-workspace, so `cargo clippy --workspace` and `cargo test --workspace` skip it.
+Haven's local host derives from the Apache-2.0 GPUI 0.2.2 crate. It retains
+the platform, shaders, text engine, element API, entity runtime and test
+support. The application uses it by path. The crate remains outside the
+workspace. `haven-patches.diff` is the historical patch set from before the
+Hemlock port. Git history records subsequent changes.
 
-Every change is marked `HAVEN PATCH` in the source. The full diff against the
-crates.io release is in `haven-patches.diff`:
+## Hemlock integration
 
-```bash
-diff -ru ~/.cargo/registry/src/*/gpui-0.2.2/src vendor/gpui/src
-```
+- `scene.rs` hands clipped commands to the Blood display list. It keeps one
+  GPU payload per draw and uses the planned permutation for replay. The
+  original bounds tree and batch merge are gone.
+- `window.rs` passes pre-clipped targets to Hemlock for hover and scroll
+  routing. `elements/uniform_list.rs` uses its half-open visible range.
+- `taffy.rs` uses generation-aware node storage. The Mac backend creates
+  path attachments and pipelines on demand, starts with smaller atlas
+  pages and instance buffers, and caches scaled fonts.
+- `Cargo.toml` pins Hemlock. The build needs Blood 0.0.19. See
+  [the integration tests and benchmarks](../../docs/HEMLOCK.md) before
+  changing the revision or adapting a newer host.
 
 ## 1. Font smoothing (sharper text, mainly on non-Retina displays)
 
@@ -63,8 +71,9 @@ attachment) and keeps Finder's rules for Finder drags.
 `src/taffy.rs`: explicit `f32` literals (the `float_literal_f32_fallback`
 future-incompatibility warning).
 
-## Updating gpui
+## Updating the host
 
-Copy the new release over `vendor/gpui`, re-apply the `HAVEN PATCH` hunks
-(`haven-patches.diff`), drop the `[[example]]` tables from `Cargo.toml`, then
-run the font check in `.claude/skills/verify/references/font-rendering.md`.
+Port upstream fixes selectively. Replacing this tree with a fresh crate
+would drop Hemlock and the Mac-specific changes. Preserve both the license
+and the original notices. Run the frame comparisons, the scene benchmark
+and the font check in `.claude/skills/verify/references/font-rendering.md`.

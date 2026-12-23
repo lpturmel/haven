@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use collections::FxHashMap;
 use derive_more::{Deref, DerefMut};
-use etagere::BucketedAtlasAllocator;
+use etagere::AtlasAllocator;
 use metal::Device;
 use parking_lot::Mutex;
 use std::borrow::Cow;
@@ -19,11 +19,37 @@ impl MetalAtlas {
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             tiles_by_key: Default::default(),
+            retired: Vec::new(),
         }))
     }
 
     pub(crate) fn metal_texture(&self, id: AtlasTextureId) -> metal::Texture {
         self.0.lock().texture(id).metal_texture.clone()
+    }
+
+    // HAVEN PATCH: Metal can still be sampling a tile after CPU eviction.
+    // Transfer its allocation to a command completion on this window's queue.
+    pub(super) fn take_retired(&self) -> Vec<AtlasTile> {
+        std::mem::take(&mut self.0.lock().retired)
+    }
+
+    pub(super) fn reclaim(&self, tiles: Vec<AtlasTile>) {
+        let mut lock = self.0.lock();
+        for tile in tiles {
+            let id = tile.texture_id;
+            let textures = match id.kind {
+                AtlasTextureKind::Monochrome => &mut lock.monochrome_textures,
+                AtlasTextureKind::Polychrome => &mut lock.polychrome_textures,
+            };
+            let index = id.index as usize;
+            let slot = &mut textures.textures[index];
+            let texture = slot.as_mut().expect("retired tiles keep their page alive");
+            texture.allocator.deallocate(tile.tile_id.into());
+            if texture.allocator.is_empty() {
+                *slot = None;
+                textures.free_list.push(index);
+            }
+        }
     }
 }
 
@@ -32,6 +58,7 @@ struct MetalAtlasState {
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    retired: Vec<AtlasTile>,
 }
 
 impl PlatformAtlas for MetalAtlas {
@@ -59,32 +86,10 @@ impl PlatformAtlas for MetalAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         let mut lock = self.0.lock();
-        let Some(id) = lock.tiles_by_key.get(key).map(|v| v.texture_id) else {
-            return;
-        };
-
-        let textures = match id.kind {
-            AtlasTextureKind::Monochrome => &mut lock.monochrome_textures,
-            AtlasTextureKind::Polychrome => &mut lock.polychrome_textures,
-        };
-
-        let Some(texture_slot) = textures
-            .textures
-            .iter_mut()
-            .find(|texture| texture.as_ref().is_some_and(|v| v.id == id))
-        else {
-            return;
-        };
-
-        if let Some(mut texture) = texture_slot.take() {
-            texture.decrement_ref_count();
-
-            if texture.is_unreferenced() {
-                textures.free_list.push(id.index as usize);
-                lock.tiles_by_key.remove(key);
-            } else {
-                *texture_slot = Some(texture);
-            }
+        // HAVEN PATCH: remove the individual key even if it shares a texture.
+        // Repeated evictions are a no-op and reloading gets a fresh tile.
+        if let Some(tile) = lock.tiles_by_key.remove(key) {
+            lock.retired.push(tile);
         }
     }
 }
@@ -95,6 +100,11 @@ impl MetalAtlasState {
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
     ) -> Option<AtlasTile> {
+        // Reject impossible requests before reserving a page. Clamping an
+        // oversized image wastes up to 1 GiB and cannot satisfy the allocation.
+        if !(1..=16384).contains(&size.width.0) || !(1..=16384).contains(&size.height.0) {
+            return None;
+        }
         {
             let textures = match texture_kind {
                 AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
@@ -119,16 +129,23 @@ impl MetalAtlasState {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> &mut MetalAtlasTexture {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
+        // HAVEN PATCH: start with a smaller image page. Retain the original
+        // 1024-pixel glyph page to keep normalized texture coordinates and
+        // subpixel sampling identical for antialiased text.
+        let texture_list = match kind {
+            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
         };
-        // Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
-        const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(16384),
-            height: DevicePixels(16384),
-        };
-        let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
+        let first = texture_list.textures.len() == texture_list.free_list.len();
+        let small = matches!(kind, AtlasTextureKind::Polychrome)
+            && first
+            && min_size.width.0 <= 512
+            && min_size.height.0 <= 512;
+        let edge = DevicePixels(if small { 512 } else { 1024 });
+        let size = min_size.max(&Size {
+            width: edge,
+            height: edge,
+        });
         let texture_descriptor = metal::TextureDescriptor::new();
         texture_descriptor.set_width(size.width.into());
         texture_descriptor.set_height(size.height.into());
@@ -148,11 +165,6 @@ impl MetalAtlasState {
         texture_descriptor.set_usage(usage);
         let metal_texture = self.device.new_texture(&texture_descriptor);
 
-        let texture_list = match kind {
-            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
-            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
-        };
-
         let index = texture_list.free_list.pop();
 
         let atlas_texture = MetalAtlasTexture {
@@ -160,9 +172,8 @@ impl MetalAtlasState {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
                 kind,
             },
-            allocator: etagere::BucketedAtlasAllocator::new(size.into()),
+            allocator: AtlasAllocator::new(size.into()),
             metal_texture: AssertSend(metal_texture),
-            live_atlas_keys: 0,
         };
 
         if let Some(ix) = index {
@@ -188,9 +199,10 @@ impl MetalAtlasState {
 
 struct MetalAtlasTexture {
     id: AtlasTextureId,
-    allocator: BucketedAtlasAllocator,
+    // Track per-tile allocations so a permanent icon never pins an entire
+    // bucket of thumbnails that have already been evicted.
+    allocator: AtlasAllocator,
     metal_texture: AssertSend<metal::Texture>,
-    live_atlas_keys: u32,
 }
 
 impl MetalAtlasTexture {
@@ -205,7 +217,6 @@ impl MetalAtlasTexture {
             },
             padding: 0,
         };
-        self.live_atlas_keys += 1;
         Some(tile)
     }
 
@@ -231,14 +242,6 @@ impl MetalAtlasTexture {
             RGBA8Unorm | BGRA8Unorm => 4,
             _ => unimplemented!(),
         }
-    }
-
-    fn decrement_ref_count(&mut self) {
-        self.live_atlas_keys -= 1;
-    }
-
-    fn is_unreferenced(&mut self) -> bool {
-        self.live_atlas_keys == 0
     }
 }
 
@@ -279,3 +282,51 @@ impl From<etagere::Rectangle> for Bounds<DevicePixels> {
 struct AssertSend<T>(T);
 
 unsafe impl<T> Send for AssertSend<T> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ImageId, RenderImageParams, size};
+
+    #[test]
+    fn retiring_one_tile_preserves_its_neighbors_and_fences_reuse() {
+        let Some(device) = Device::system_default() else {
+            return;
+        };
+        let atlas = MetalAtlas::new(device);
+        let key = |id| {
+            AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(id),
+                frame_index: 0,
+            })
+        };
+        let insert = |id| {
+            atlas
+                .get_or_insert_with(&key(id), &mut || {
+                    Ok(Some((
+                        size(DevicePixels(32), DevicePixels(32)),
+                        Cow::Owned(vec![255; 32 * 32 * 4]),
+                    )))
+                })
+                .unwrap()
+                .unwrap()
+        };
+        let first = insert(1);
+        let other = insert(2);
+        assert_eq!(first.texture_id, other.texture_id);
+        assert_eq!(atlas.metal_texture(first.texture_id).width(), 512);
+        atlas.remove(&key(1));
+        atlas.remove(&key(1));
+        let retired = atlas.take_retired();
+        assert_eq!(retired.len(), 1);
+        let replacement = insert(1);
+        assert_ne!(replacement.bounds, first.bounds);
+        atlas.reclaim(retired);
+        assert_eq!(insert(2), other);
+        atlas.remove(&key(1));
+        atlas.remove(&key(2));
+        atlas.reclaim(atlas.take_retired());
+        assert_eq!(atlas.0.lock().polychrome_textures.free_list.len(), 1);
+        assert_eq!(insert(3).texture_id, first.texture_id);
+    }
+}

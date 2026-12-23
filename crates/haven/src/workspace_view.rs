@@ -2,17 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    AnyElement, App, AppContext, Context, DragMoveEvent, Empty, FontWeight, InteractiveElement,
+use haven_core::state::ViewMode;
+use haven_core::{TagColor, fmt, home_dir};
+use haven_ui::{
+    AnyElement, AppContext, Context, DragMoveEvent, Empty, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, deferred, div, point,
     prelude::FluentBuilder, px, relative,
 };
-use haven_core::state::ViewMode;
-use haven_core::tabstrip;
-use haven_core::{TagColor, fmt, home_dir};
 
 use crate::actions::*;
+use crate::hemlock_views::{self, Chrome};
 use crate::icons::{IconSize, path_icon};
 use crate::overlays::{self, Overlay, render_context_menu, render_overlay, sort_menu};
 use crate::store::Store;
@@ -31,29 +31,6 @@ const CRUMB_ICON: f32 = 14.;
 const CRUMB_ICON_GAP: f32 = 5.;
 const CRUMB_GAP: f32 = 1.;
 const CHEVRON_W: f32 = 11.;
-/// The filter field's width, and the narrower one it takes when the content
-/// area (window minus sidebar) is under `NARROW_CONTENT_W`.
-const FILTER_W: f32 = 190.;
-const FILTER_W_NARROW: f32 = 130.;
-const NARROW_CONTENT_W: f32 = 760.;
-
-/// Window layout around the main card, used by `render` and to work out the
-/// tab strip's width in the same frame.
-const SPLITTER_W: f32 = 4.;
-/// The card's padding to the window edge (left only when the sidebar is
-/// hidden; top, right and bottom always).
-const CARD_PAD: f32 = 6.;
-/// The card's border (`border_1`), on each side.
-const CARD_BORDER: f32 = 1.;
-/// Tab strip metrics: its horizontal padding, the left inset that clears the
-/// traffic lights when the sidebar is hidden, the gap between items, the "+"
-/// button's width (`icon_button`), and each tab's width range.
-const TAB_STRIP_PAD: f32 = 8.;
-const TRAFFIC_LIGHT_INSET: f32 = 80.;
-const TAB_GAP: f32 = 4.;
-const NEW_TAB_W: f32 = 26.;
-const TAB_MIN_W: f32 = 100.;
-const TAB_MAX_W: f32 = 200.;
 
 #[derive(Clone)]
 pub struct SidebarSplitter;
@@ -127,7 +104,7 @@ impl Workspace {
         active: bool,
         path: Option<PathBuf>,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> haven_ui::Stateful<haven_ui::Div> {
         let t = theme(cx).clone();
         let row = div()
             .id(id)
@@ -151,13 +128,15 @@ impl Workspace {
         match path {
             Some(path) => {
                 let (p1, p2) = (path.clone(), path.clone());
-                row.on_click(cx.listener(move |ws, ev: &gpui::ClickEvent, window, cx| {
-                    if ev.modifiers().platform {
-                        ws.add_tab(Location::Dir(p1.clone()), true, window, cx);
-                    } else {
-                        ws.navigate_to(&p1, window, cx);
-                    }
-                }))
+                row.on_click(
+                    cx.listener(move |ws, ev: &haven_ui::ClickEvent, window, cx| {
+                        if ev.modifiers().platform {
+                            ws.add_tab(Location::Dir(p1.clone()), true, window, cx);
+                        } else {
+                            ws.navigate_to(&p1, window, cx);
+                        }
+                    }),
+                )
                 .map(|d| {
                     file_drop_target(d, t.selection, cx, move |ws, dropped, window, cx| {
                         ws.drop_files(dropped.paths, p2.clone(), dropped.copy, window, cx);
@@ -496,139 +475,94 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Inner width of the tab strip (inside its padding), from the window
-    /// size and the layout in `render`: sidebar + splitter (or the card's
-    /// left pad), the card's right pad and border, then the strip padding.
-    fn tab_strip_inner_width(&self, window: &Window, cx: &App) -> f32 {
-        let left = if self.sidebar_visible {
-            Store::get(cx).sidebar_width + SPLITTER_W
-        } else {
-            CARD_PAD
-        };
-        let strip_pad = if self.sidebar_visible {
-            TAB_STRIP_PAD + TAB_STRIP_PAD
-        } else {
-            TRAFFIC_LIGHT_INSET + TAB_STRIP_PAD
-        };
-        f32::from(window.viewport_size().width) - left - CARD_PAD - CARD_BORDER * 2. - strip_pad
-    }
-
-    fn render_tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab_strip(&self, chrome: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let n = self.tabs.len();
-        // The room `n` tabs and the trailing spacer shared when the tabs
-        // were `flex_1`: the strip minus "+" and the `n + 1` gaps.
-        let inner = self.tab_strip_inner_width(window, cx);
-        let free = inner - NEW_TAB_W - (n as f32 + 1.) * TAB_GAP;
-        let tab_w = tabstrip::tab_width(free, n, TAB_MIN_W, TAB_MAX_W);
-        // Scroll the active tab into view once per request (activation or a
-        // tab-list change) or when the viewport changes width (resize,
-        // sidebar toggle); never on every render, so wheel scrolling sticks.
-        let viewport_w = tabstrip::viewport_width(inner, n, tab_w, TAB_GAP, NEW_TAB_W);
-        let resized = (viewport_w - self.tab_viewport_w).abs() > 0.5;
-        self.tab_viewport_w = viewport_w;
-        if std::mem::take(&mut self.tab_reveal) || resized {
-            let offset = self.tab_scroll.offset();
-            let x = tabstrip::reveal_offset(
-                f32::from(offset.x),
-                self.active,
-                n,
-                tab_w,
-                TAB_GAP,
-                viewport_w,
-            );
-            self.tab_scroll.set_offset(point(px(x), offset.y));
-        }
-        let tabs: Vec<AnyElement> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, tab)| {
-                let tab = tab.read(cx);
-                let active = i == self.active;
-                let title = tab.location.title();
-                let ic = match &tab.location {
-                    Location::Start => "house",
-                    Location::Tag(_) => "tag",
-                    Location::Dir(_) => "folder",
-                };
-                let dest = tab.dir().map(Path::to_path_buf);
-                div()
-                    .id(("tab", i))
-                    .group("tab")
-                    .when(active, |d| d.debug_selector(|| "tab-active".into()))
-                    .h(px(28.))
-                    .w(px(tab_w))
-                    .flex_none()
-                    // 6 on the right leaves the title as wide as it was
-                    // with the old 16px close button (now 20px).
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    // Every tab has the border (transparent when inactive) so
-                    // activating one doesn't shift its content by a pixel.
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .when(active, |d| {
-                        d.bg(t.elevated)
-                            .text_color(t.text)
-                            .border_color(t.card_border)
+        // The invisible ends still participate in flex layout. Their widths
+        // include their own internal gaps, but exclude the gap to a live tab.
+        let spacer = |w| div().w(px(w)).h(px(chrome.tab_height)).flex_none();
+        let tabs = chrome.tabs().map(|i| {
+            let tab = self.tabs[i].read(cx);
+            let active = i == self.active;
+            let title = tab.location.title();
+            let ic = match &tab.location {
+                Location::Start => "house",
+                Location::Tag(_) => "tag",
+                Location::Dir(_) => "folder",
+            };
+            let dest = tab.dir().map(Path::to_path_buf);
+            div()
+                .id(("tab", i))
+                .group("tab")
+                .when(active, |d| d.debug_selector(|| "tab-active".into()))
+                .h(px(chrome.tab_height))
+                .w(px(chrome.tab_width))
+                .flex_none()
+                // 6 on the right leaves the title as wide as it was
+                // with the old 16px close button (now 20px).
+                .pl(px(10.))
+                .pr(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                // Every tab has the border (transparent when inactive) so
+                // activating one doesn't shift its content by a pixel.
+                .border_1()
+                .border_color(haven_ui::transparent_black())
+                .when(active, |d| {
+                    d.bg(t.elevated)
+                        .text_color(t.text)
+                        .border_color(t.card_border)
+                })
+                .when(!active, |d| {
+                    d.text_color(t.text_muted).hover(|s| s.bg(t.hover))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        ws.activate(i, window, cx)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
+                        ws.close_tab(i, window, cx)
+                    }),
+                )
+                .when_some(dest, |d, dest| {
+                    file_drop_target(d, t.selection, cx, move |ws, dropped, window, cx| {
+                        ws.drop_files(dropped.paths, dest.clone(), dropped.copy, window, cx);
                     })
-                    .when(!active, |d| {
-                        d.text_color(t.text_muted).hover(|s| s.bg(t.hover))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            ws.activate(i, window, cx)
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
-                            ws.close_tab(i, window, cx)
-                        }),
-                    )
-                    .when_some(dest, |d, dest| {
-                        file_drop_target(d, t.selection, cx, move |ws, dropped, window, cx| {
-                            ws.drop_files(dropped.paths, dest.clone(), dropped.copy, window, cx);
-                        })
-                    })
-                    .child(icon(ic).size(px(13.)).text_color(if active {
-                        t.accent_text
-                    } else {
-                        t.text_faint
-                    }))
-                    .child(div().flex_1().min_w_0().ellipsis().child(title))
-                    .child(
-                        inline_button(("tab-close", i), cx)
-                            .invisible()
-                            .group_hover("tab", |s| s.visible())
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(
-                                cx.listener(move |ws, _, window, cx| ws.close_tab(i, window, cx)),
-                            )
-                            .child(icon("x").size(px(11.)).text_color(t.text_muted)),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+                })
+                .child(icon(ic).size(px(13.)).text_color(if active {
+                    t.accent_text
+                } else {
+                    t.text_faint
+                }))
+                .child(div().flex_1().min_w_0().ellipsis().child(title))
+                .child(
+                    inline_button(("tab-close", i), cx)
+                        .invisible()
+                        .group_hover("tab", |s| s.visible())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |ws, _, window, cx| ws.close_tab(i, window, cx)))
+                        .child(icon("x").size(px(11.)).text_color(t.text_muted)),
+                )
+                .into_any_element()
+        });
         div()
             .id("tab-strip")
             .debug_selector(|| "tab-strip".into())
-            .h(px(40.))
+            .h(px(chrome.strip_height))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(TAB_GAP))
-            .px(px(TAB_STRIP_PAD))
-            .when(!self.sidebar_visible, |d| d.pl(px(TRAFFIC_LIGHT_INSET)))
+            .gap(px(chrome.gap))
+            .pl(px(chrome.left_pad))
+            .pr(px(chrome.right_pad))
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 2 {
                     window.titlebar_double_click();
@@ -646,12 +580,14 @@ impl Workspace {
                     .debug_selector(|| "tab-scroll".into())
                     .flex()
                     .items_center()
-                    .gap(px(TAB_GAP))
+                    .gap(px(chrome.gap))
                     .flex_initial()
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
-                    .children(tabs),
+                    .when(chrome.lead > 0., |d| d.child(spacer(chrome.lead)))
+                    .children(tabs)
+                    .when(chrome.tail > 0., |d| d.child(spacer(chrome.tail))),
             )
             .child(
                 icon_button("new-tab", "plus", cx)
@@ -905,7 +841,7 @@ impl Workspace {
 
         // Measure each crumb as it will be drawn, to decide what fits.
         let text_w = |s: &str, weight: FontWeight| -> f32 {
-            let mut font = gpui::font(UI_FONT);
+            let mut font = haven_ui::font(UI_FONT);
             font.weight = weight;
             let run = TextRun {
                 len: s.len(),
@@ -923,7 +859,7 @@ impl Workspace {
             );
             f32::from(line.width)
         };
-        let widths: Vec<f32> = labels
+        let widths: smallvec::SmallVec<[f32; 12]> = labels
             .iter()
             .enumerate()
             .map(|(i, label)| {
@@ -944,7 +880,7 @@ impl Workspace {
         // A separator adds the chevron plus the row gap on each side; one
         // more point absorbs rounding so the last crumb isn't clipped.
         let sep_w = CHEVRON_W + 2. * CRUMB_GAP + 1.;
-        let hidden = haven_core::crumbs::fit(&widths, sep_w, more_w, self.crumbs_width);
+        let hidden = hemlock_views::crumbs(&widths, sep_w, more_w, self.crumbs_width);
         self.crumbs_hidden = hidden.clone();
 
         let mut out = Vec::new();
@@ -1009,7 +945,9 @@ impl Workspace {
                         move |ws, _, window, cx| ws.navigate_to(&a, window, cx)
                     }))
                     .map(|d| crumb_drop_target(d, a.clone(), t.selection, cx))
-                    .children(icon_el.map(|img| gpui::img(img).flex_none().size(px(CRUMB_ICON))))
+                    .children(
+                        icon_el.map(|img| haven_ui::img(img).flex_none().size(px(CRUMB_ICON))),
+                    )
                     .child(div().min_w_0().ellipsis().child(label))
                     .into_any_element(),
             );
@@ -1017,7 +955,12 @@ impl Workspace {
         out
     }
 
-    fn render_toolbar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(
+        &mut self,
+        window: &Window,
+        filter_w: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         let tab = self.active_tab().read(cx);
         let (can_back, can_fwd, has_dir) =
@@ -1049,19 +992,6 @@ impl Workspace {
                         .size(px(14.))
                         .text_color(if on { t.text } else { t.text_muted }),
                 )
-        };
-        // In a narrow window the filter field gives the path bar some room,
-        // so the current folder's name still fits.
-        let content_w = f32::from(window.viewport_size().width)
-            - if self.sidebar_visible {
-                Store::get(cx).sidebar_width
-            } else {
-                0.
-            };
-        let filter_w = if content_w < NARROW_CONTENT_W {
-            FILTER_W_NARROW
-        } else {
-            FILTER_W
         };
         let filter_focused = self
             .filter_field
@@ -1161,13 +1091,18 @@ impl Workspace {
         let t = theme(cx).clone();
         let tab = self.active_tab().read(cx);
         let total = tab.entries.len();
-        let selected = tab.selected_entries();
-        let sel_size: u64 = selected.iter().filter_map(|e| e.effective_size()).sum();
+        let (selected, sel_size) = tab
+            .selection
+            .iter()
+            .filter_map(|&i| tab.entries.get(i))
+            .fold((0usize, 0u64), |(n, size), entry| {
+                (n + 1, size + entry.effective_size().unwrap_or(0))
+            });
         let left = match &tab.location {
             Location::Start => "Home".to_string(),
-            _ if !selected.is_empty() => format!(
+            _ if selected > 0 => format!(
                 "{} of {} selected · {}",
-                selected.len(),
+                selected,
                 total,
                 fmt::size(sel_size)
             ),
@@ -1309,7 +1244,11 @@ impl Workspace {
                             .border_color(t.card_border)
                             .shadow_lg()
                             .text_size(px(12.))
-                            .text_color(if toast.error { gpui::white() } else { t.text })
+                            .text_color(if toast.error {
+                                haven_ui::white()
+                            } else {
+                                t.text
+                            })
                             .child(toast.message.clone()),
                     )
                 })
@@ -1327,8 +1266,23 @@ impl Render for Workspace {
         }
         let t = theme(cx).clone();
         let sidebar = self.sidebar_visible.then(|| self.render_sidebar(cx));
-        let tab_strip = self.render_tab_strip(window, cx);
-        let toolbar = self.render_toolbar(window, cx);
+        let scroll = self.tab_scroll.offset();
+        let chrome = Chrome::layout(
+            f32::from(window.viewport_size().width),
+            self.sidebar_visible.then(|| Store::get(cx).sidebar_width),
+            self.tabs.len(),
+            self.active,
+            self.tab_viewport_w,
+            f32::from(scroll.x),
+            std::mem::take(&mut self.tab_reveal),
+        );
+        self.tab_viewport_w = chrome.viewport;
+        if chrome.offset != f32::from(scroll.x) {
+            self.tab_scroll
+                .set_offset(point(px(chrome.offset), scroll.y));
+        }
+        let tab_strip = self.render_tab_strip(&chrome, cx);
+        let toolbar = self.render_toolbar(window, chrome.filter_width, cx);
         let status = self.render_status(cx);
         let hud = self.render_hud(cx);
         let overlay = render_overlay(self, window, cx);
@@ -1412,7 +1366,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &Refresh, _, cx| {
                 crate::workspace::refresh_start_data(cx);
                 ws.active_tab().clone().update(cx, |t, cx| {
-                    t.column_cache.clear();
+                    t.retain_columns(|_| false);
                     t.reload(cx)
                 })
             }))
@@ -1505,7 +1459,7 @@ impl Render for Workspace {
                 d.child(
                     div()
                         .id("sidebar-splitter")
-                        .w(px(SPLITTER_W))
+                        .w(px(chrome.splitter))
                         .h_full()
                         .flex_none()
                         .cursor_col_resize()
@@ -1517,10 +1471,10 @@ impl Render for Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pt(px(CARD_PAD))
-                    .pr(px(CARD_PAD))
-                    .pb(px(CARD_PAD))
-                    .when(!self.sidebar_visible, |d| d.pl(px(CARD_PAD)))
+                    .pt(px(chrome.card_pad))
+                    .pr(px(chrome.card_pad))
+                    .pb(px(chrome.card_pad))
+                    .when(!self.sidebar_visible, |d| d.pl(px(chrome.card_pad)))
                     .child(
                         div()
                             .size_full()
@@ -1548,7 +1502,7 @@ impl Render for Workspace {
 fn crumb_drop_target<E: InteractiveElement>(
     el: E,
     dest: PathBuf,
-    highlight: gpui::Hsla,
+    highlight: haven_ui::Hsla,
     cx: &Context<Workspace>,
 ) -> E {
     file_drop_target(el, highlight, cx, move |ws, dropped, window, cx| {

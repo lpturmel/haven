@@ -25,7 +25,12 @@ use metal::{
 use objc::{self, msg_send, sel, sel_impl};
 use parking_lot::Mutex;
 
-use std::{cell::Cell, ffi::c_void, mem, ptr, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    ffi::c_void,
+    mem, ptr,
+    sync::Arc,
+};
 
 // Exported to metal
 pub(crate) type PointF = crate::Point<f32>;
@@ -59,7 +64,9 @@ pub(crate) struct InstanceBufferPool {
 impl Default for InstanceBufferPool {
     fn default() -> Self {
         Self {
-            buffer_size: 2 * 1024 * 1024,
+            // HAVEN PATCH: most windows fit in 512 KiB. draw() doubles the
+            // pool on demand, including when a preview has unusually many glyphs.
+            buffer_size: 512 * 1024,
             buffers: Vec::new(),
         }
     }
@@ -90,7 +97,8 @@ impl InstanceBufferPool {
     }
 
     pub(crate) fn release(&mut self, buffer: InstanceBuffer) {
-        if buffer.size == self.buffer_size {
+        // HAVEN PATCH: keep at most a triple-buffered working set after a burst.
+        if buffer.size == self.buffer_size && self.buffers.len() < 3 {
             self.buffers.push(buffer.metal_buffer)
         }
     }
@@ -101,19 +109,22 @@ pub(crate) struct MetalRenderer {
     layer: metal::MetalLayer,
     presents_with_transaction: bool,
     command_queue: CommandQueue,
-    paths_rasterization_pipeline_state: metal::RenderPipelineState,
-    path_sprites_pipeline_state: metal::RenderPipelineState,
-    shadows_pipeline_state: metal::RenderPipelineState,
+    // HAVEN PATCH: paths, video, shadows and underlines are uncommon in a
+    // file browser. Retain the library and create these pipelines on first use.
+    library: metal::Library,
+    paths_rasterization_pipeline_state: OnceCell<metal::RenderPipelineState>,
+    path_sprites_pipeline_state: OnceCell<metal::RenderPipelineState>,
+    shadows_pipeline_state: OnceCell<metal::RenderPipelineState>,
     quads_pipeline_state: metal::RenderPipelineState,
-    underlines_pipeline_state: metal::RenderPipelineState,
+    underlines_pipeline_state: OnceCell<metal::RenderPipelineState>,
     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
-    surfaces_pipeline_state: metal::RenderPipelineState,
+    surfaces_pipeline_state: OnceCell<metal::RenderPipelineState>,
     unit_vertices: metal::Buffer,
     #[allow(clippy::arc_with_non_send_sync)]
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
-    core_video_texture_cache: core_video::metal_texture_cache::CVMetalTextureCache,
+    core_video_texture_cache: OnceCell<CVMetalTextureCache>,
     path_intermediate_texture: Option<metal::Texture>,
     path_intermediate_msaa_texture: Option<metal::Texture>,
     path_sample_count: u32,
@@ -183,45 +194,12 @@ impl MetalRenderer {
             MTLResourceOptions::StorageModeManaged,
         );
 
-        let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
-            &device,
-            &library,
-            "paths_rasterization",
-            "path_rasterization_vertex",
-            "path_rasterization_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            PATH_SAMPLE_COUNT,
-        );
-        let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
-            &device,
-            &library,
-            "path_sprites",
-            "path_sprite_vertex",
-            "path_sprite_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let shadows_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "shadows",
-            "shadow_vertex",
-            "shadow_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-        );
         let quads_pipeline_state = build_pipeline_state(
             &device,
             &library,
             "quads",
             "quad_vertex",
             "quad_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let underlines_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "underlines",
-            "underline_vertex",
-            "underline_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
         let monochrome_sprites_pipeline_state = build_pipeline_state(
@@ -240,37 +218,28 @@ impl MetalRenderer {
             "polychrome_sprite_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
-        let surfaces_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "surfaces",
-            "surface_vertex",
-            "surface_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-        );
 
         let command_queue = device.new_command_queue();
         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone()));
-        let core_video_texture_cache =
-            CVMetalTextureCache::new(None, device.clone(), None).unwrap();
 
         Self {
             device,
             layer,
             presents_with_transaction: false,
             command_queue,
-            paths_rasterization_pipeline_state,
-            path_sprites_pipeline_state,
-            shadows_pipeline_state,
+            paths_rasterization_pipeline_state: OnceCell::new(),
+            path_sprites_pipeline_state: OnceCell::new(),
+            shadows_pipeline_state: OnceCell::new(),
             quads_pipeline_state,
-            underlines_pipeline_state,
+            underlines_pipeline_state: OnceCell::new(),
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
-            surfaces_pipeline_state,
+            surfaces_pipeline_state: OnceCell::new(),
             unit_vertices,
             instance_buffer_pool,
             sprite_atlas,
-            core_video_texture_cache,
+            library,
+            core_video_texture_cache: OnceCell::new(),
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
             path_sample_count: PATH_SAMPLE_COUNT,
@@ -306,20 +275,32 @@ impl MetalRenderer {
                 setDrawableSize: size
             ];
         }
-        let device_pixels_size = Size {
-            width: DevicePixels(size.width as i32),
-            height: DevicePixels(size.height as i32),
-        };
-        self.update_path_intermediate_textures(device_pixels_size);
-    }
-
-    fn update_path_intermediate_textures(&mut self, size: Size<DevicePixels>) {
-        // We are uncertain when this happens, but sometimes size can be 0 here. Most likely before
-        // the layout pass on window creation. Zero-sized texture creation causes SIGABRT.
-        // https://github.com/zed-industries/zed/issues/36229
-        if size.width.0 <= 0 || size.height.0 <= 0 {
+        // HAVEN PATCH: resizing used to allocate two path render targets
+        // (20 bytes/device pixel) even for a scene containing only sprites
+        // and quads. Retire mismatched targets, allocate on the next path.
+        if self
+            .path_intermediate_texture
+            .as_ref()
+            .is_some_and(|texture| {
+                texture.width() != size.width as u64 || texture.height() != size.height as u64
+            })
+        {
             self.path_intermediate_texture = None;
             self.path_intermediate_msaa_texture = None;
+        }
+    }
+
+    fn ensure_path_intermediate_textures(&mut self, size: Size<DevicePixels>) {
+        if size.width.0 <= 0 || size.height.0 <= 0 {
+            return;
+        }
+        if self
+            .path_intermediate_texture
+            .as_ref()
+            .is_some_and(|texture| {
+                texture.width() == size.width.0 as u64 && texture.height() == size.height.0 as u64
+            })
+        {
             return;
         }
 
@@ -357,6 +338,9 @@ impl MetalRenderer {
             (viewport_size.width.ceil() as i32).into(),
             (viewport_size.height.ceil() as i32).into(),
         );
+        if !scene.paths.is_empty() {
+            self.ensure_path_intermediate_textures(viewport_size);
+        }
         let drawable = if let Some(drawable) = layer.next_drawable() {
             drawable
         } else {
@@ -377,7 +361,17 @@ impl MetalRenderer {
                 Ok(command_buffer) => {
                     let instance_buffer_pool = self.instance_buffer_pool.clone();
                     let instance_buffer = Cell::new(Some(instance_buffer));
+                    // HAVEN PATCH: the queue is ordered. After this command
+                    // completes, earlier draws can no longer sample the retired
+                    // atlas regions. Retain the atlas only on an eviction frame.
+                    let retired = self.sprite_atlas.take_retired();
+                    let reclaim = Cell::new(
+                        (!retired.is_empty()).then(|| (self.sprite_atlas.clone(), retired)),
+                    );
                     let block = ConcreteBlock::new(move |_| {
+                        if let Some((atlas, tiles)) = reclaim.take() {
+                            atlas.reclaim(tiles);
+                        }
                         if let Some(instance_buffer) = instance_buffer.take() {
                             instance_buffer_pool.lock().release(instance_buffer);
                         }
@@ -580,7 +574,19 @@ impl MetalRenderer {
         }
 
         let command_encoder = command_buffer.new_render_command_encoder(render_pass_descriptor);
-        command_encoder.set_render_pipeline_state(&self.paths_rasterization_pipeline_state);
+        command_encoder.set_render_pipeline_state(
+            self.paths_rasterization_pipeline_state.get_or_init(|| {
+                build_path_rasterization_pipeline_state(
+                    &self.device,
+                    &self.library,
+                    "paths_rasterization",
+                    "path_rasterization_vertex",
+                    "path_rasterization_fragment",
+                    MTLPixelFormat::BGRA8Unorm,
+                    PATH_SAMPLE_COUNT,
+                )
+            }),
+        );
 
         align_offset(instance_offset);
         let mut vertices = Vec::new();
@@ -645,8 +651,24 @@ impl MetalRenderer {
             return true;
         }
         align_offset(instance_offset);
+        // HAVEN PATCH: check capacity before binding any buffer offset.
+        // Alignment can place the next batch exactly at the end of the pool.
+        let shadow_bytes_len = mem::size_of_val(shadows);
+        let next_offset = *instance_offset + shadow_bytes_len;
+        if next_offset > instance_buffer.size {
+            return false;
+        }
 
-        command_encoder.set_render_pipeline_state(&self.shadows_pipeline_state);
+        command_encoder.set_render_pipeline_state(self.shadows_pipeline_state.get_or_init(|| {
+            build_pipeline_state(
+                &self.device,
+                &self.library,
+                "shadows",
+                "shadow_vertex",
+                "shadow_fragment",
+                MTLPixelFormat::BGRA8Unorm,
+            )
+        }));
         command_encoder.set_vertex_buffer(
             ShadowInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -669,14 +691,8 @@ impl MetalRenderer {
             &viewport_size as *const Size<DevicePixels> as *const _,
         );
 
-        let shadow_bytes_len = mem::size_of_val(shadows);
         let buffer_contents =
             unsafe { (instance_buffer.metal_buffer.contents() as *mut u8).add(*instance_offset) };
-
-        let next_offset = *instance_offset + shadow_bytes_len;
-        if next_offset > instance_buffer.size {
-            return false;
-        }
 
         unsafe {
             ptr::copy_nonoverlapping(
@@ -708,6 +724,11 @@ impl MetalRenderer {
             return true;
         }
         align_offset(instance_offset);
+        let quad_bytes_len = mem::size_of_val(quads);
+        let next_offset = *instance_offset + quad_bytes_len;
+        if next_offset > instance_buffer.size {
+            return false;
+        }
 
         command_encoder.set_render_pipeline_state(&self.quads_pipeline_state);
         command_encoder.set_vertex_buffer(
@@ -732,14 +753,8 @@ impl MetalRenderer {
             &viewport_size as *const Size<DevicePixels> as *const _,
         );
 
-        let quad_bytes_len = mem::size_of_val(quads);
         let buffer_contents =
             unsafe { (instance_buffer.metal_buffer.contents() as *mut u8).add(*instance_offset) };
-
-        let next_offset = *instance_offset + quad_bytes_len;
-        if next_offset > instance_buffer.size {
-            return false;
-        }
 
         unsafe {
             ptr::copy_nonoverlapping(quads.as_ptr() as *const u8, buffer_contents, quad_bytes_len);
@@ -771,7 +786,18 @@ impl MetalRenderer {
             return false;
         };
 
-        command_encoder.set_render_pipeline_state(&self.path_sprites_pipeline_state);
+        command_encoder.set_render_pipeline_state(self.path_sprites_pipeline_state.get_or_init(
+            || {
+                build_path_sprite_pipeline_state(
+                    &self.device,
+                    &self.library,
+                    "path_sprites",
+                    "path_sprite_vertex",
+                    "path_sprite_fragment",
+                    MTLPixelFormat::BGRA8Unorm,
+                )
+            },
+        ));
         command_encoder.set_vertex_buffer(
             SpriteInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -857,8 +883,24 @@ impl MetalRenderer {
             return true;
         }
         align_offset(instance_offset);
+        let underline_bytes_len = mem::size_of_val(underlines);
+        let next_offset = *instance_offset + underline_bytes_len;
+        if next_offset > instance_buffer.size {
+            return false;
+        }
 
-        command_encoder.set_render_pipeline_state(&self.underlines_pipeline_state);
+        command_encoder.set_render_pipeline_state(self.underlines_pipeline_state.get_or_init(
+            || {
+                build_pipeline_state(
+                    &self.device,
+                    &self.library,
+                    "underlines",
+                    "underline_vertex",
+                    "underline_fragment",
+                    MTLPixelFormat::BGRA8Unorm,
+                )
+            },
+        ));
         command_encoder.set_vertex_buffer(
             UnderlineInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -881,14 +923,8 @@ impl MetalRenderer {
             &viewport_size as *const Size<DevicePixels> as *const _,
         );
 
-        let underline_bytes_len = mem::size_of_val(underlines);
         let buffer_contents =
             unsafe { (instance_buffer.metal_buffer.contents() as *mut u8).add(*instance_offset) };
-
-        let next_offset = *instance_offset + underline_bytes_len;
-        if next_offset > instance_buffer.size {
-            return false;
-        }
 
         unsafe {
             ptr::copy_nonoverlapping(
@@ -921,15 +957,14 @@ impl MetalRenderer {
             return true;
         }
         align_offset(instance_offset);
-
         let sprite_bytes_len = mem::size_of_val(sprites);
-        let buffer_contents =
-            unsafe { (instance_buffer.metal_buffer.contents() as *mut u8).add(*instance_offset) };
-
         let next_offset = *instance_offset + sprite_bytes_len;
         if next_offset > instance_buffer.size {
             return false;
         }
+
+        let buffer_contents =
+            unsafe { (instance_buffer.metal_buffer.contents() as *mut u8).add(*instance_offset) };
 
         let texture = self.sprite_atlas.metal_texture(texture_id);
         let texture_size = size(
@@ -995,6 +1030,11 @@ impl MetalRenderer {
             return true;
         }
         align_offset(instance_offset);
+        let sprite_bytes_len = mem::size_of_val(sprites);
+        let next_offset = *instance_offset + sprite_bytes_len;
+        if next_offset > instance_buffer.size {
+            return false;
+        }
 
         let texture = self.sprite_atlas.metal_texture(texture_id);
         let texture_size = size(
@@ -1029,14 +1069,8 @@ impl MetalRenderer {
         );
         command_encoder.set_fragment_texture(SpriteInputIndex::AtlasTexture as u64, Some(&texture));
 
-        let sprite_bytes_len = mem::size_of_val(sprites);
         let buffer_contents =
             unsafe { (instance_buffer.metal_buffer.contents() as *mut u8).add(*instance_offset) };
-
-        let next_offset = *instance_offset + sprite_bytes_len;
-        if next_offset > instance_buffer.size {
-            return false;
-        }
 
         unsafe {
             ptr::copy_nonoverlapping(
@@ -1064,7 +1098,16 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         command_encoder: &metal::RenderCommandEncoderRef,
     ) -> bool {
-        command_encoder.set_render_pipeline_state(&self.surfaces_pipeline_state);
+        command_encoder.set_render_pipeline_state(self.surfaces_pipeline_state.get_or_init(|| {
+            build_pipeline_state(
+                &self.device,
+                &self.library,
+                "surfaces",
+                "surface_vertex",
+                "surface_fragment",
+                MTLPixelFormat::BGRA8Unorm,
+            )
+        }));
         command_encoder.set_vertex_buffer(
             SurfaceInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -1075,6 +1118,10 @@ impl MetalRenderer {
             mem::size_of_val(&viewport_size) as u64,
             &viewport_size as *const Size<DevicePixels> as *const _,
         );
+
+        let texture_cache = self
+            .core_video_texture_cache
+            .get_or_init(|| CVMetalTextureCache::new(None, self.device.clone(), None).unwrap());
 
         for surface in surfaces {
             let texture_size = size(
@@ -1087,8 +1134,7 @@ impl MetalRenderer {
                 kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             );
 
-            let y_texture = self
-                .core_video_texture_cache
+            let y_texture = texture_cache
                 .create_texture_from_image(
                     surface.image_buffer.as_concrete_TypeRef(),
                     None,
@@ -1098,8 +1144,7 @@ impl MetalRenderer {
                     0,
                 )
                 .unwrap();
-            let cb_cr_texture = self
-                .core_video_texture_cache
+            let cb_cr_texture = texture_cache
                 .create_texture_from_image(
                     surface.image_buffer.as_concrete_TypeRef(),
                     None,

@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{
+use haven_core::Entry;
+use haven_ui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px, uniform_list,
 };
-use haven_core::Entry;
 
 use super::{drag_payload, drag_preview, entry_icon_el, preview};
 use crate::tab::{Location, Tab};
@@ -71,7 +71,7 @@ pub fn render(tab: &mut Tab, window: &mut Window, cx: &mut Context<Tab>) -> AnyE
             .when_some(tab.dir().map(Path::to_path_buf), |d, dest| {
                 file_drop_target(
                     d,
-                    gpui::transparent_black(),
+                    haven_ui::transparent_black(),
                     cx,
                     move |tab, dropped, _, cx| tab.drop_on(dest.clone(), dropped, cx),
                 )
@@ -107,7 +107,10 @@ pub fn render(tab: &mut Tab, window: &mut Window, cx: &mut Context<Tab>) -> AnyE
         .into_any_element()
 }
 
-fn column_frame(id: impl Into<SharedString>, cx: &Context<Tab>) -> gpui::Stateful<gpui::Div> {
+fn column_frame(
+    id: impl Into<SharedString>,
+    cx: &Context<Tab>,
+) -> haven_ui::Stateful<haven_ui::Div> {
     let t = theme(cx);
     div()
         .id(id.into())
@@ -212,11 +215,12 @@ fn static_row(
 
 fn current_row(tab: &mut Tab, ix: usize, cx: &mut Context<Tab>) -> AnyElement {
     let t = theme(cx).clone();
-    let e = tab.entries[ix].clone();
+    let e = &tab.entries[ix];
     let selected = tab.selection.contains(&ix);
-    let payload = drag_payload(tab, ix);
+    let payload = drag_payload(tab, ix, cx);
     div()
         .id(ix)
+        .debug_selector(|| format!("column-row-{ix}"))
         .w_full()
         .h(px(ROW_H))
         .px(px(8.))
@@ -251,7 +255,7 @@ fn current_row(tab: &mut Tab, ix: usize, cx: &mut Context<Tab>) -> AnyElement {
             })
         })
         .on_drag(payload, |files, _, _, cx| drag_preview(files, cx))
-        .child(entry_icon_el(&e, 16., cx))
+        .child(entry_icon_el(e, 16., cx))
         .child(
             div()
                 .flex_1()

@@ -1,16 +1,18 @@
 //! Rendering and keyboard handling for a tab's content area.
 
-use gpui::{
+use haven_core::state::ViewMode;
+use haven_ui::{
     AppContext, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
     px,
 };
-use haven_core::state::ViewMode;
 
 use crate::actions::*;
+use crate::hemlock_views::Panel;
 use crate::store::Store;
-use crate::tab::{Location, Tab};
+use crate::tab::Tab;
 use crate::theme::theme;
+use crate::ui::empty_state;
 use crate::views::{columns, grid, list, preview, start};
 
 /// Drag marker for the preview splitter.
@@ -20,19 +22,34 @@ pub struct PreviewSplitter;
 impl Render for Tab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
-        let is_start = self.location == Location::Start;
-        let content = if is_start {
-            start::render(self, window, cx)
-        } else {
-            match self.view {
-                ViewMode::List => list::render(self, window, cx),
-                ViewMode::Grid => grid::render(self, window, cx),
-                ViewMode::Columns => columns::render(self, window, cx),
-            }
-        };
         let state = Store::get(cx);
-        let show_preview = state.preview_visible && !is_start && self.view != ViewMode::Columns;
+        let panel = Panel::for_tab(self, state.preview_visible);
         let preview_w = state.preview_width;
+        // Blood chooses the surface, the placeholder and whether a sibling
+        // preview is appropriate. Keep user text and entry data in the host.
+        let placeholder = match panel.placeholder {
+            0 => None,
+            1 => Some(empty_state("folder-open", "This folder is empty", cx)),
+            2 => Some(empty_state("folder-open", "No items with this tag", cx)),
+            3 => Some(empty_state(
+                "folder-open",
+                format!("No items match “{}”", self.filter),
+                cx,
+            )),
+            4 => Some(empty_state(
+                "triangle-alert",
+                self.error.clone().expect("error state"),
+                cx,
+            )),
+            _ => unreachable!("unknown Haven placeholder"),
+        };
+        let content = match panel.surface {
+            1 => list::render(self, placeholder, cx),
+            2 => grid::render(self, placeholder, cx),
+            3 => columns::render(self, window, cx),
+            4 => start::render(self, window, cx),
+            _ => unreachable!("unknown Haven surface"),
+        };
 
         div()
             .id("file-view")
@@ -98,11 +115,11 @@ impl Render for Tab {
                 }),
             )
             .child(div().flex_1().min_w_0().h_full().child(content))
-            .when(show_preview, |d| {
+            .when(panel.preview != 0, |d| {
                 d.child(
                     div()
                         .id("preview-splitter")
-                        .w(px(5.))
+                        .w(px(panel.splitter))
                         .h_full()
                         .flex_none()
                         .cursor_col_resize()

@@ -12,17 +12,17 @@
 
 [package]
 edition = "2024"
-name = "gpui"
-version = "0.2.2"
+name = "haven-ui"
+version = "0.1.0"
 authors = ["Nathan Sobo <nathan@zed.dev>"]
 build = "build.rs"
-publish = true
+publish = false
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Zed's GPU-accelerated UI framework"
+description = "Haven macOS host for Hemlock, adapted from Apache-licensed GPUI 0.2.2"
 homepage = "https://gpui.rs"
 readme = "README.md"
 keywords = [
@@ -101,7 +101,7 @@ x11 = [
 ]
 
 [lib]
-name = "gpui"
+name = "haven_ui"
 path = "src/gpui.rs"
 doctest = false
 
@@ -135,6 +135,9 @@ doctest = false
 
 
 
+
+[dependencies]
+hemlock = { git = "https://github.com/lpturmel/hemlock.git", rev = "4731dfa3c0c26d2790f1f55d980638bc86c3d1d0" }
 
 [dependencies.anyhow]
 version = "1.0.86"
@@ -188,6 +191,10 @@ package = "gpui_http_client"
 
 [dependencies.image]
 version = "0.25.1"
+# HAVEN PATCH: match haven_core::kind::is_image_ext. Keep animated codecs here.
+# HEIC, AVIF, RAW, EXR and TGA already go through haven_macos and ImageIO.
+default-features = false
+features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"]
 
 [dependencies.inventory]
 version = "0.3.19"

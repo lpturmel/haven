@@ -1,17 +1,18 @@
 //! Icon grid with native icons and image thumbnails.
 
-use gpui::{
+use haven_core::kind::is_image_ext;
+use haven_ui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, LineFragment, MouseButton,
     MouseDownEvent, ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, canvas, div, img, prelude::FluentBuilder, px, uniform_list,
+    Styled, StyledImage, canvas, div, img, prelude::FluentBuilder, px, uniform_list,
 };
-use haven_core::kind::is_image_ext;
 
 use super::{drag_payload, drag_preview, entry_icon_el, file_drop_target};
+use crate::hemlock_views::GridLayout;
 use crate::store::Store;
 use crate::tab::Tab;
 use crate::theme::{UI_FONT, theme};
-use crate::ui::{empty_state, tag_dot};
+use crate::ui::tag_dot;
 
 const LABEL_SIZE: f32 = 12.;
 
@@ -22,7 +23,7 @@ const LABEL_SIZE: f32 = 12.;
 fn label_lines(name: &str, width: Pixels, cx: &App) -> (SharedString, Option<SharedString>) {
     let mut wrapper = cx
         .text_system()
-        .line_wrapper(gpui::font(UI_FONT), px(LABEL_SIZE));
+        .line_wrapper(haven_ui::font(UI_FONT), px(LABEL_SIZE));
     let fragments = [LineFragment::text(name)];
     let Some(split) = wrapper.wrap_line(&fragments, width).next().map(|b| b.ix) else {
         return (SharedString::from(name.to_string()), None);
@@ -46,26 +47,16 @@ fn tidy_ellipsis(line: SharedString) -> SharedString {
     }
 }
 
-pub fn tile_width(icon: f32) -> f32 {
-    icon + 48.
-}
-
-pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> AnyElement {
+pub fn render(tab: &mut Tab, placeholder: Option<AnyElement>, cx: &mut Context<Tab>) -> AnyElement {
     let icon_size = Store::get(cx).grid_icon_size;
-    let tile_w = tile_width(icon_size);
-    let tile_h = icon_size + 52.;
-    let cols = tab.grid_cols.max(1);
-    let rows = tab.entries.len().div_ceil(cols);
+    let grid = GridLayout::new(tab.entries.len(), tab.grid_cols, icon_size);
+    let cols = grid.columns as usize;
     let entity = cx.entity();
 
-    let body: AnyElement = if let Some(err) = &tab.error {
-        empty_state("triangle-alert", err.clone(), cx)
-    } else if tab.entries.is_empty() && !tab.loading {
-        empty_state("folder-open", "This folder is empty", cx)
-    } else {
+    let body = placeholder.unwrap_or_else(|| {
         uniform_list(
             "grid-rows",
-            rows,
+            grid.rows as usize,
             cx.processor(move |tab, range: std::ops::Range<usize>, _window, cx| {
                 range
                     .map(|r| {
@@ -74,9 +65,9 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
                         div()
                             .w_full()
                             .flex()
-                            .h(px(tile_h))
-                            .px(px(10.))
-                            .children((start..end).map(|ix| tile(tab, ix, icon_size, tile_w, cx)))
+                            .h(px(grid.tile_height))
+                            .px(px(grid.inset))
+                            .children((start..end).map(|ix| tile(tab, ix, icon_size, &grid, cx)))
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
@@ -86,7 +77,7 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
         .size_full()
         .pt(px(8.))
         .into_any_element()
-    };
+    });
 
     let dest = tab.dir().map(|d| d.to_path_buf());
     div()
@@ -109,7 +100,7 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
         .when_some(dest, |d, dest| {
             file_drop_target(
                 d,
-                gpui::transparent_black(),
+                haven_ui::transparent_black(),
                 cx,
                 move |tab, dropped, _, cx| tab.drop_on(dest.clone(), dropped, cx),
             )
@@ -118,8 +109,7 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
             // Measures the available width to compute the column count.
             canvas(
                 move |bounds, _, cx| {
-                    let cols =
-                        (((f32::from(bounds.size.width) - 20.) / tile_w).floor() as usize).max(1);
+                    let cols = grid.measure(f32::from(bounds.size.width));
                     entity.update(cx, |tab, cx| {
                         if tab.grid_cols != cols {
                             tab.grid_cols = cols;
@@ -140,40 +130,40 @@ fn tile(
     tab: &mut Tab,
     ix: usize,
     icon_size: f32,
-    tile_w: f32,
+    grid: &GridLayout,
     cx: &mut Context<Tab>,
 ) -> AnyElement {
     let t = theme(cx).clone();
-    let entry = tab.entries[ix].clone();
+    let payload = drag_payload(tab, ix, cx);
+    let entry = &tab.entries[ix];
     let selected = tab.selection.contains(&ix);
-    let store_tags = Store::get(cx).tags.clone();
     let visual: AnyElement = if is_image_ext(&entry.ext) && entry.size < 40 * 1024 * 1024 {
-        img(entry.path.clone())
+        img(crate::icons::file_image(entry))
             .size(px(icon_size))
             .object_fit(ObjectFit::Contain)
             .rounded(px(4.))
             .with_fallback({
-                let e = entry.clone();
-                move || div().child(e.name.clone()).into_any_element()
+                let name = entry.name.clone();
+                move || div().child(name.clone()).into_any_element()
             })
             .into_any_element()
     } else {
-        entry_icon_el(&entry, icon_size, cx)
+        entry_icon_el(entry, icon_size, cx)
     };
-    let payload = drag_payload(tab, ix);
-    let navigable = entry.is_navigable();
-    let path = entry.path.clone();
+    let store_tags = &Store::get(cx).tags;
+    let tag_count = entry.tags.len().min(grid.labels.len() - 1);
     let muted = if entry.hidden { 0.55 } else { 1.0 };
 
     div()
         .id(ix)
-        .w(px(tile_w))
+        .debug_selector(|| format!("grid-row-{ix}"))
+        .w(px(grid.tile_width))
         .h_full()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(4.))
-        .p(px(6.))
+        .gap(px(grid.gap))
+        .p(px(grid.pad))
         .rounded(px(8.))
         .when(selected, |d| d.bg(t.selection))
         .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
@@ -193,7 +183,8 @@ fn tile(
         )
         .on_click(cx.listener(move |tab, _, _, cx| tab.click_item(ix, cx)))
         .on_drag(payload, |files, _, _, cx| drag_preview(files, cx))
-        .when(navigable, |d| {
+        .when(entry.is_navigable(), |d| {
+            let path = entry.path.clone();
             file_drop_target(d, t.selection, cx, move |tab, dropped, _, cx| {
                 if !dropped.paths.contains(&path) {
                     tab.drop_on(path.clone(), dropped, cx);
@@ -217,19 +208,17 @@ fn tile(
                 .flex()
                 .justify_center()
                 .items_center()
-                .gap(px(4.))
-                .children(entry.tags.iter().take(3).map(|tag| {
+                .gap(px(grid.gap))
+                .children(entry.tags.iter().take(tag_count).map(|tag| {
                     let color = store_tags
                         .iter()
                         .find(|s| s.name == tag.name)
                         .map(|s| s.color)
                         .unwrap_or(tag.color);
-                    tag_dot(t.tag(color), px(7.))
+                    tag_dot(t.tag(color), px(grid.dot))
                 }))
                 .child({
-                    let tags = entry.tags.len().min(3) as f32;
-                    // Tile padding (2 × 6) and the tag dots with their gaps.
-                    let width = tile_w - 12. - tags * 11.;
+                    let width = grid.labels[tag_count];
                     let (first, second) = label_lines(&entry.name, px(width), cx);
                     div()
                         .min_w_0()
@@ -260,10 +249,10 @@ mod tests {
         assert_eq!(t("short name "), "short name ");
     }
 
-    #[gpui::test]
-    fn long_labels_fit_two_lines(cx: &mut gpui::TestAppContext) {
+    #[haven_ui::test]
+    fn long_labels_fit_two_lines(cx: &mut haven_ui::TestAppContext) {
         cx.update(|cx| {
-            let width = px(tile_width(72.) - 12.);
+            let width = px(GridLayout::new(1, 1, 72.).labels[0]);
             let name = "A folder with a really long name that should ellipsize nicely";
             let (first, second) = label_lines(name, width, cx);
             let second = second.expect("wraps to a second line");
@@ -272,7 +261,7 @@ mod tests {
             assert!(name.starts_with(first.as_ref()));
             let mut w = cx
                 .text_system()
-                .line_wrapper(gpui::font(UI_FONT), px(LABEL_SIZE));
+                .line_wrapper(haven_ui::font(UI_FONT), px(LABEL_SIZE));
             for line in [first.as_ref(), second.as_ref()] {
                 // Each line fits on its own (no further wrap point).
                 let frags = [LineFragment::text(line)];

@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{
+use haven_core::recents::Recent;
+use haven_core::volumes::Volume;
+use haven_core::{Entry, fmt, tildify};
+use haven_ui::{
     AnyElement, App, Context, FontWeight, Global, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px, relative,
 };
-use haven_core::recents::Recent;
-use haven_core::volumes::Volume;
-use haven_core::{Entry, fmt, tildify};
 
 use super::entry_icon_el;
 use crate::actions::EjectVolume;
@@ -40,7 +40,7 @@ pub fn start_data(cx: &App) -> &StartData {
     cx.global::<StartData>()
 }
 
-fn section(icon_name: &str, title: &str, cx: &App) -> gpui::Div {
+fn section(icon_name: &str, title: &str, cx: &App) -> haven_ui::Div {
     let t = theme(cx);
     div()
         .flex()
@@ -84,7 +84,7 @@ pub fn render(_tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> An
                 .rounded(px(8.))
                 .hover(|s| s.bg(t.hover))
                 .cursor_pointer()
-                .on_click(cx.listener(move |tab, ev: &gpui::ClickEvent, _w, cx| {
+                .on_click(cx.listener(move |tab, ev: &haven_ui::ClickEvent, _w, cx| {
                     if is_dir {
                         tab.navigate(Location::Dir(path.clone()), true, cx);
                     } else if ev.click_count() >= 1 {

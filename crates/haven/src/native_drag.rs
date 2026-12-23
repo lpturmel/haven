@@ -5,7 +5,7 @@
 //! drag leaves the window, it is handed to AppKit as a native file drag, so
 //! Finder, the Desktop, Mail, editors… can receive it.
 
-use gpui::{App, Pixels, Point, Size, Window};
+use haven_ui::{App, Pixels, Point, Size, Window};
 
 use crate::tab::DraggedFiles;
 
@@ -22,7 +22,6 @@ pub fn outside_window(position: Point<Pixels>, viewport: Size<Pixels>) -> bool {
 /// (the gpui drag must then be cancelled: AppKit now owns the mouse).
 pub fn hand_off(files: &DraggedFiles, window: &Window, cx: &mut App) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let _ = cx;
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return false;
     };
@@ -31,13 +30,13 @@ pub fn hand_off(files: &DraggedFiles, window: &Window, cx: &mut App) -> bool {
     };
     // SAFETY: gpui hands out the window's live content NSView, and we are
     // on the main thread inside its mouse-drag event.
-    unsafe { haven_macos::begin_file_drag(h.ns_view.as_ptr(), &files.paths) }
+    unsafe { haven_macos::begin_file_drag(h.ns_view.as_ptr(), files.paths(cx)) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px, size};
+    use haven_ui::{point, px, size};
 
     #[test]
     fn detects_leaving_the_window() {

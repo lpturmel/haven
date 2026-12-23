@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{
+use haven_ui::{
     Action, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, Pixels, Point,
     Subscription, Task, Window,
 };
@@ -75,7 +75,7 @@ pub struct Workspace {
     pub crumbs_hidden: std::ops::Range<usize>,
     /// Horizontal scroll of the tab strip's tabs (they scroll once they
     /// reach their minimum width).
-    pub tab_scroll: gpui::ScrollHandle,
+    pub tab_scroll: haven_ui::ScrollHandle,
     /// The next frame scrolls the active tab into view (`reveal_active_tab`).
     pub tab_reveal: bool,
     /// The tab viewport's width in the last frame: when it changes (window
@@ -109,7 +109,7 @@ impl Workspace {
                     ws.seen_show_hidden = hidden;
                     for tab in ws.tabs.clone() {
                         tab.update(cx, |t, cx| {
-                            t.column_cache.clear();
+                            t.retain_columns(|_| false);
                             t.reload(cx)
                         });
                     }
@@ -210,7 +210,7 @@ impl Workspace {
             seen_preview_visible: Store::get(cx).preview_visible,
             crumbs_width: 0.,
             crumbs_hidden: 0..0,
-            tab_scroll: gpui::ScrollHandle::new(),
+            tab_scroll: haven_ui::ScrollHandle::new(),
             tab_reveal: false,
             tab_viewport_w: 0.,
             watcher,
@@ -455,8 +455,7 @@ impl Workspace {
                 let hit = t.dir().is_some_and(|d| dirs.iter().any(|x| x == d));
                 // Columns view also caches ancestor/peek listings, including
                 // subfolders that may just have been removed or renamed.
-                t.column_cache
-                    .retain(|k, _| !dirs.iter().any(|d| k.starts_with(d)));
+                t.retain_columns(|k| !dirs.iter().any(|d| k.starts_with(d)));
                 if hit {
                     t.reload(cx);
                 }
@@ -1687,7 +1686,7 @@ pub fn refresh_pins(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext, px};
+    use haven_ui::{TestAppContext, VisualTestContext, px};
 
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1726,7 +1725,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn path_bar_resolves_dirs_files_relative_and_errors(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1763,7 +1762,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tabs_open_close_and_reopen(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1786,7 +1785,7 @@ mod tests {
         assert_eq!(session.tabs.len(), 2);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn new_folder_rename_and_undo(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1811,7 +1810,7 @@ mod tests {
         assert!(root.join("untitled folder").is_dir());
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn initial_tab_events_reach_the_workspace(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1820,7 +1819,12 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| {
             let tab = ws.active_tab().clone();
             tab.update(cx, |t, cx| {
-                t.context_item(0, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx)
+                t.context_item(
+                    0,
+                    haven_ui::point(haven_ui::px(10.), haven_ui::px(10.)),
+                    window,
+                    cx,
+                )
             });
         });
         cx.run_until_parked();
@@ -1842,7 +1846,7 @@ mod tests {
         assert_eq!(session.tabs, vec![Some(root.join("projects"))]);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn path_bar_tab_completes_prefix_match(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1877,7 +1881,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn trash_then_undo_and_multi_key_sort(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1919,14 +1923,19 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn escape_key_closes_context_menu_not_selection(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
         let (ws, cx) = open(cx, Location::Dir(root.clone()));
         let tab = ws.read_with(cx, |ws, _| ws.active_tab().clone());
         tab.update_in(cx, |t, window, cx| {
-            t.context_item(0, gpui::point(gpui::px(80.), gpui::px(120.)), window, cx)
+            t.context_item(
+                0,
+                haven_ui::point(haven_ui::px(80.), haven_ui::px(120.)),
+                window,
+                cx,
+            )
         });
         cx.run_until_parked();
         ws.read_with(cx, |ws, _| assert!(ws.context_menu.is_some()));
@@ -1938,7 +1947,7 @@ mod tests {
         assert!(active_tab_focused(&ws, cx));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn restored_active_tab_gets_focus(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1952,7 +1961,7 @@ mod tests {
         assert!(active_tab_focused(&ws, cx));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn ending_path_edit_never_strands_focus(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1969,7 +1978,7 @@ mod tests {
         assert!(ws.read_with(cx, |ws, _| ws.path_editing));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn moving_focus_to_filter_while_editing_path_keeps_it(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2001,7 +2010,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn path_bar_collapses_leading_crumbs_and_keeps_the_current_folder(
         cx: &mut TestAppContext,
     ) {
@@ -2027,7 +2036,7 @@ mod tests {
         };
 
         // Wide: the whole path shows, no "…".
-        cx.simulate_resize(gpui::size(px(3000.), px(800.)));
+        cx.simulate_resize(haven_ui::size(px(3000.), px(800.)));
         draw(cx);
         draw(cx);
         assert!(ws.read_with(cx, |ws, _| ws.crumbs_width) > 0.);
@@ -2036,7 +2045,7 @@ mod tests {
 
         // The bug: at 900pt the crumbs were clipped mid-word and the current
         // folder fell off the end. Now leading crumbs collapse into "…".
-        cx.simulate_resize(gpui::size(px(900.), px(560.)));
+        cx.simulate_resize(haven_ui::size(px(900.), px(560.)));
         draw(cx);
         draw(cx);
         assert!(!hidden(&ws, cx).is_empty(), "leading crumbs collapse");
@@ -2048,7 +2057,7 @@ mod tests {
         fits(cx);
 
         // Widening again brings them back.
-        cx.simulate_resize(gpui::size(px(3000.), px(800.)));
+        cx.simulate_resize(haven_ui::size(px(3000.), px(800.)));
         draw(cx);
         draw(cx);
         assert!(hidden(&ws, cx).is_empty());
@@ -2062,7 +2071,7 @@ mod tests {
         draw(cx);
     }
 
-    fn bounds(cx: &mut VisualTestContext, sel: &'static str) -> gpui::Bounds<Pixels> {
+    fn bounds(cx: &mut VisualTestContext, sel: &'static str) -> haven_ui::Bounds<Pixels> {
         cx.debug_bounds(sel)
             .unwrap_or_else(|| panic!("{sel} drawn"))
     }
@@ -2085,7 +2094,7 @@ mod tests {
         size: (f32, f32),
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let (ws, cx) = open(cx, Location::Start);
-        cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
+        cx.simulate_resize(haven_ui::size(px(size.0), px(size.1)));
         ws.update_in(cx, |ws, window, cx| {
             for _ in 1..n {
                 ws.add_tab(Location::Start, true, window, cx);
@@ -2096,7 +2105,7 @@ mod tests {
         (ws, cx)
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_fits_like_before(cx: &mut TestAppContext) {
         init(cx);
         let (ws, cx) = open_tabs(cx, 3, (3000., 800.));
@@ -2115,7 +2124,7 @@ mod tests {
         assert_eq!(max.width, px(0.), "nothing to scroll");
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_shares_room_like_before(cx: &mut TestAppContext) {
         init(cx);
         // 1000pt: the strip inside the sidebar, card and padding is
@@ -2131,7 +2140,7 @@ mod tests {
         assert!((plus.left() - (tab.right() + px(4.))).abs() < px(0.5));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_scrolls_with_many_tabs(cx: &mut TestAppContext) {
         init(cx);
         let (ws, cx) = open_tabs(cx, 20, (900., 560.));
@@ -2187,17 +2196,17 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_keeps_restored_active_tab_in_view(cx: &mut TestAppContext) {
         init(cx);
         let locs = vec![Location::Start; 20];
         let (_ws, cx) = cx.add_window_view(|window, cx| Workspace::new(locs, 19, window, cx));
-        cx.simulate_resize(gpui::size(px(900.), px(560.)));
+        cx.simulate_resize(haven_ui::size(px(900.), px(560.)));
         draw2(cx);
         assert_active_tab_in_view(cx, "restored active tab");
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_open_in_tabs_keeps_active_tab_in_view(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2222,7 +2231,7 @@ mod tests {
         assert_active_tab_in_view(cx, "after Open in New Tab");
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_wheel_scroll_survives_rerender(cx: &mut TestAppContext) {
         init(cx);
         let (ws, cx) = open_tabs(cx, 20, (900., 560.));
@@ -2231,12 +2240,12 @@ mod tests {
         assert_eq!(ws.read_with(cx, |ws, _| ws.tab_scroll.offset().x), px(0.));
         let scroll = bounds(cx, "tab-scroll");
         let at = scroll.center();
-        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_mouse_move(at, None, haven_ui::Modifiers::none());
+        cx.simulate_event(haven_ui::ScrollWheelEvent {
             position: at,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-300.))),
-            modifiers: gpui::Modifiers::none(),
-            touch_phase: gpui::TouchPhase::Moved,
+            delta: haven_ui::ScrollDelta::Pixels(haven_ui::point(px(0.), px(-300.))),
+            modifiers: haven_ui::Modifiers::none(),
+            touch_phase: haven_ui::TouchPhase::Moved,
         });
         draw(cx);
         let scrolled = ws.read_with(cx, |ws, _| ws.tab_scroll.offset().x);
@@ -2248,8 +2257,8 @@ mod tests {
 
         // A tab scrolled into view takes clicks: the one under the
         // viewport's right end was hidden before the scroll.
-        let target = gpui::point(scroll.right() - px(10.), scroll.center().y);
-        cx.simulate_click(target, gpui::Modifiers::none());
+        let target = haven_ui::point(scroll.right() - px(10.), scroll.center().y);
+        cx.simulate_click(target, haven_ui::Modifiers::none());
         draw2(cx);
         let active = ws.read_with(cx, |ws, _| ws.active);
         assert!(active > 5, "clicked a scrolled-in tab, got {active}");
@@ -2260,7 +2269,7 @@ mod tests {
         // the strip, right of the tabs.)
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tab_strip_respects_traffic_light_inset(cx: &mut TestAppContext) {
         init(cx);
         let (ws, cx) = open_tabs(cx, 20, (900., 560.));
@@ -2281,7 +2290,7 @@ mod tests {
         assert_active_tab_in_view(cx, "sidebar hidden");
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn path_edit_survives_window_deactivation(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2316,7 +2325,7 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn session_tabs_restore_in_order_and_open_in_tabs_keeps_order(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2352,7 +2361,7 @@ mod tests {
         assert_eq!(ws.read_with(cx, |ws, _| ws.active), 1);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn cmd_z_in_a_text_field_never_undoes_file_operations(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2373,7 +2382,7 @@ mod tests {
     /// Moving items into the folder they're already in, with the folder
     /// spelled differently (`/tmp`, `/private/tmp`, the firmlink), does
     /// nothing: no "already exists" dialog, no "a copy" rename.
-    #[gpui::test]
+    #[haven_ui::test]
     async fn move_into_own_folder_in_another_spelling_does_nothing(cx: &mut TestAppContext) {
         init(cx);
         let dir = tempfile::tempdir_in("/private/tmp").unwrap();
@@ -2410,7 +2419,7 @@ mod tests {
 
     /// ⌘V pressed twice before the first paste's background check returns
     /// moves the cut once: the second paste finds the clipboard taken.
-    #[gpui::test]
+    #[haven_ui::test]
     async fn cut_pasted_twice_moves_once(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2434,7 +2443,7 @@ mod tests {
 
     /// A cut pasted into the folder it's already in does nothing and stays
     /// on the clipboard, as before the check moved off the UI thread.
-    #[gpui::test]
+    #[haven_ui::test]
     async fn cut_pasted_into_its_own_folder_stays_on_the_clipboard(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2462,7 +2471,7 @@ mod tests {
 
     /// A conflict found in the background never replaces a dialog that
     /// opened meanwhile: it shows once that dialog closes.
-    #[gpui::test]
+    #[haven_ui::test]
     async fn conflict_waits_for_a_dialog_opened_meanwhile(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2492,7 +2501,7 @@ mod tests {
 
     /// Two transfers that both conflict: neither dialog is lost; the second
     /// shows after the first closes.
-    #[gpui::test]
+    #[haven_ui::test]
     async fn two_conflicts_show_one_after_the_other(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2527,7 +2536,7 @@ mod tests {
         assert_eq!(shown, vec![root.join("dst1"), root.join("dst2")]);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn cancelled_conflict_keeps_the_cut(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2552,7 +2561,7 @@ mod tests {
         assert!(root.join("projects/readme.md").exists());
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn space_continues_type_to_select(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2580,7 +2589,7 @@ mod tests {
         assert_eq!(cx.update(|_, cx| Store::get(cx).preview_visible), before);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn quick_successive_tag_changes_all_apply(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2609,7 +2618,7 @@ mod tests {
         assert_eq!(names, ["Blue", "Green"]);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn failed_undo_keeps_only_fixable_records(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2639,7 +2648,7 @@ mod tests {
         assert_eq!(ws.read_with(cx, |ws, _| ws.undo_stack.len()), 1);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn deleting_the_shown_folder_moves_the_tab_up(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2654,7 +2663,7 @@ mod tests {
         assert_eq!(dir, root.join("projects"));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn conflict_dialog_takes_enter_and_blocks_the_palette(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2681,7 +2690,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn tag_editor_keeps_an_existing_tags_colour(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2704,7 +2713,7 @@ mod tests {
         assert_eq!(tags, vec![Tag::new("Red", haven_core::TagColor::Red)]);
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn drops_move_within_a_volume_and_copy_with_option(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2732,7 +2741,7 @@ mod tests {
         assert!(!same_volume(&[root.join("b.txt")], Path::new("/dev")));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn drops_into_a_dragged_folder_do_nothing(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2774,7 +2783,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn eject_moves_tabs_off_the_volume(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2806,7 +2815,7 @@ mod tests {
 
     /// The "Eject All?" question comes back from a background plan: it waits
     /// behind a dialog opened meanwhile, then shows.
-    #[gpui::test]
+    #[haven_ui::test]
     async fn eject_all_question_waits_for_an_open_dialog(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2856,7 +2865,7 @@ mod tests {
         ws.read_with(cx, |ws, _| assert!(is_eject_all(&ws.overlay)));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn eject_shortcut_without_a_volume_says_so(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2872,7 +2881,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn settings_toggling_hidden_files_reloads_tabs(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -2899,7 +2908,7 @@ mod tests {
         assert!(!names(&ws, cx).contains(&".secret".to_string()));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn settings_showing_the_preview_rebuilds_it(cx: &mut TestAppContext) {
         use crate::tab::Preview;
         init(cx);
@@ -2931,7 +2940,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn inline_buttons_and_tag_rings_render(cx: &mut TestAppContext) {
         // Draws the elements built on `ui::inline_button` (Start and sidebar
         // unpin ✕, tab ✕) and a context menu with a tag that's on, so a
@@ -2962,7 +2971,12 @@ mod tests {
         });
         cx.run_until_parked();
         tab.update_in(cx, |t, window, cx| {
-            t.context_item(ix, gpui::point(gpui::px(80.), gpui::px(120.)), window, cx)
+            t.context_item(
+                ix,
+                haven_ui::point(haven_ui::px(80.), haven_ui::px(120.)),
+                window,
+                cx,
+            )
         });
         cx.run_until_parked();
         ws.read_with(cx, |ws, _| assert!(ws.context_menu.is_some()));
@@ -2973,5 +2987,168 @@ mod tests {
             ws.read_with(cx, |ws, cx| ws.active_tab().read(cx).location.clone()),
             Location::Start
         );
+    }
+
+    fn virtual_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Workspace>,
+        Entity<Tab>,
+        &mut VisualTestContext,
+    ) {
+        init(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for index in 0..181 {
+            std::fs::write(root.join(format!("row-{index:04}.txt")), b"preview\n").unwrap();
+        }
+        let (ws, cx) = open(cx, Location::Dir(root));
+        cx.simulate_resize(haven_ui::size(px(1240.), px(780.)));
+        cx.update(|window, _| window.activate_window());
+        draw2(cx);
+        let tab = ws.read_with(cx, |ws, _| ws.active_tab().clone());
+        assert_eq!(tab.read_with(cx, |t, _| t.entries.len()), 181);
+        (dir, ws, tab, cx)
+    }
+
+    fn assert_selected_row(tab: &Entity<Tab>, ix: usize, cx: &mut VisualTestContext) {
+        tab.read_with(cx, |tab, _| {
+            assert_eq!(tab.cursor, Some(ix));
+            assert_eq!(tab.selection.iter().copied().collect::<Vec<_>>(), [ix]);
+            assert_eq!(tab.cursor_entry().unwrap().name, format!("row-{ix:04}.txt"));
+        });
+    }
+
+    #[haven_ui::test]
+    async fn virtual_wheel_and_context_menu(cx: &mut TestAppContext) {
+        use haven_ui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TouchPhase, point};
+        let (_dir, ws, tab, cx) = virtual_window(cx);
+        assert!(
+            cx.debug_bounds("list-row-180").is_none(),
+            "offscreen rows should not be painted"
+        );
+        let first = bounds(cx, "list-row-0");
+        assert_eq!(first.size.height, px(26.));
+        let p = first.center();
+        cx.simulate_mouse_move(p, None, Modifiers::none());
+        cx.simulate_click(p, Modifiers::none());
+        draw2(cx);
+        assert_selected_row(&tab, 0, cx);
+        cx.simulate_event(ScrollWheelEvent {
+            position: p,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-26. * 40.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        draw2(cx);
+        let offset = tab.read_with(cx, |t, _| t.scroll.0.borrow().base_handle.offset().y);
+        assert_eq!(offset, px(-1040.));
+        let row = bounds(cx, "list-row-40");
+        assert_eq!(row.center(), p, "row under pointer after scrolling");
+        cx.simulate_click(p, Modifiers::none());
+        draw2(cx);
+        assert_selected_row(&tab, 40, cx);
+        let p = bounds(cx, "list-row-41").center();
+        cx.simulate_mouse_move(p, None, Modifiers::none());
+        cx.simulate_mouse_down(p, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(p, MouseButton::Right, Modifiers::none());
+        draw2(cx);
+        ws.read_with(cx, |ws, _| assert!(ws.context_menu.is_some()));
+        assert_selected_row(&tab, 41, cx);
+        cx.simulate_keystrokes("escape");
+        draw2(cx);
+        ws.read_with(cx, |ws, _| assert!(ws.context_menu.is_none()));
+        assert_selected_row(&tab, 41, cx);
+        assert!(active_tab_focused(&ws, cx));
+    }
+
+    #[haven_ui::test]
+    async fn virtual_last_row_crosses_view_modes(cx: &mut TestAppContext) {
+        use haven_core::state::ViewMode;
+        use haven_ui::Modifiers;
+        let (_dir, _, tab, cx) = virtual_window(cx);
+        for (keys, mode, selector, height) in [
+            ("cmd-alt-1", ViewMode::List, "list-row-180", 26.),
+            ("cmd-alt-2", ViewMode::Grid, "grid-row-180", 124.),
+            ("cmd-alt-3", ViewMode::Columns, "column-row-180", 24.),
+            ("cmd-alt-1", ViewMode::List, "list-row-180", 26.),
+        ] {
+            cx.simulate_keystrokes(keys);
+            draw2(cx);
+            assert_eq!(tab.read_with(cx, |t, _| t.view), mode);
+            cx.simulate_keystrokes("end");
+            draw2(cx);
+            assert_selected_row(&tab, 180, cx);
+            let last = bounds(cx, selector);
+            assert_eq!(last.size.height, px(height));
+            assert!(
+                last.top() > px(80.) && last.bottom() < px(780.),
+                "{mode:?} last row clipped {last:?}"
+            );
+            // Move without clicking the last item. Its hit target must still select the right path.
+            cx.simulate_keystrokes("up");
+            draw2(cx);
+            assert_ne!(tab.read_with(cx, |t, _| t.cursor), Some(180));
+            let p = bounds(cx, selector).center();
+            cx.simulate_mouse_move(p, None, Modifiers::none());
+            cx.simulate_click(p, Modifiers::none());
+            draw2(cx);
+            assert_selected_row(&tab, 180, cx);
+            cx.simulate_keystrokes("home");
+            draw2(cx);
+            assert_selected_row(&tab, 0, cx);
+        }
+    }
+
+    #[haven_ui::test]
+    async fn virtual_palette_filter_and_resize(cx: &mut TestAppContext) {
+        use crate::hemlock_views::Panel;
+        use haven_ui::{Modifiers, size};
+        let (_dir, ws, tab, cx) = virtual_window(cx);
+        cx.simulate_keystrokes("cmd-k");
+        draw2(cx);
+        ws.read_with(cx, |ws, _| {
+            assert!(matches!(ws.overlay, Some(Overlay::Palette(_))))
+        });
+        cx.simulate_input("new");
+        cx.simulate_keystrokes("escape");
+        draw2(cx);
+        ws.read_with(cx, |ws, _| assert!(ws.overlay.is_none()));
+        assert!(active_tab_focused(&ws, cx));
+        cx.simulate_keystrokes("cmd-f");
+        draw2(cx);
+        cx.simulate_input("xyzzy");
+        draw2(cx);
+        tab.read_with(cx, |t, _| {
+            assert!(t.entries.is_empty());
+            assert_eq!(Panel::for_tab(t, true).placeholder, 3);
+        });
+        cx.simulate_keystrokes("escape");
+        draw2(cx);
+        assert_eq!(tab.read_with(cx, |t, _| t.entries.len()), 181);
+        assert!(active_tab_focused(&ws, cx));
+        cx.simulate_keystrokes("cmd-alt-2");
+        draw2(cx);
+        let wide = tab.read_with(cx, |t, _| t.grid_cols);
+        cx.simulate_resize(size(px(900.), px(560.)));
+        draw2(cx);
+        let narrow = tab.read_with(cx, |t, _| t.grid_cols);
+        assert_eq!((wide, narrow), (5, 2));
+        let tile = bounds(cx, "grid-row-2");
+        let first = bounds(cx, "grid-row-0");
+        assert_eq!(tile.left(), first.left());
+        assert_eq!(tile.top() - first.top(), px(124.));
+        cx.simulate_click(tile.center(), Modifiers::none());
+        draw2(cx);
+        assert_selected_row(&tab, 2, cx);
+        cx.simulate_keystrokes("down");
+        draw2(cx);
+        assert_selected_row(&tab, 4, cx);
+        cx.simulate_keystrokes("space");
+        draw2(cx);
+        let wider = tab.read_with(cx, |t, _| t.grid_cols);
+        assert!(wider > narrow, "the preview toggle must reflow the grid");
+        assert_selected_row(&tab, 4, cx);
     }
 }

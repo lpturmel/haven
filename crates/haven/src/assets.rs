@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use anyhow::Result;
-use gpui::{AssetSource, SharedString};
+use haven_ui::{AssetSource, SharedString};
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {

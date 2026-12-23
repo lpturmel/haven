@@ -1,6 +1,6 @@
 //! Small shared building blocks.
 
-use gpui::{
+use haven_ui::{
     AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Svg, div, px, svg,
 };
@@ -18,7 +18,7 @@ pub fn icon_sized(name: &str, size: Pixels, color: Hsla) -> Svg {
 }
 
 /// A square icon button with hover state.
-pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> gpui::Stateful<Div> {
+pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> haven_ui::Stateful<Div> {
     icon_button_state(id, name, true, false, cx)
 }
 
@@ -26,7 +26,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> gpui::Stat
 /// tab): 20×20, radius 4, and a `control_hover` fill strong enough to stand
 /// out over the row's own hover. Callers add the icon. gpui panics on a
 /// second `.hover()`, so callers must not add their own.
-pub fn inline_button(id: impl Into<ElementId>, cx: &App) -> gpui::Stateful<Div> {
+pub fn inline_button(id: impl Into<ElementId>, cx: &App) -> haven_ui::Stateful<Div> {
     let t = theme(cx);
     div()
         .id(id)
@@ -49,7 +49,7 @@ pub fn icon_button_state(
     enabled: bool,
     on: bool,
     cx: &App,
-) -> gpui::Stateful<Div> {
+) -> haven_ui::Stateful<Div> {
     let t = theme(cx);
     let base = div()
         .id(id)
@@ -76,7 +76,7 @@ pub fn text_button(
     label: impl Into<SharedString>,
     primary: bool,
     cx: &App,
-) -> gpui::Stateful<Div> {
+) -> haven_ui::Stateful<Div> {
     let t = theme(cx);
     let base = div()
         .id(id)
@@ -91,7 +91,7 @@ pub fn text_button(
         .child(label.into());
     if primary {
         base.bg(t.accent)
-            .text_color(gpui::white())
+            .text_color(haven_ui::white())
             .hover(|s| s.opacity(0.9))
     } else {
         base.bg(t.elevated)
@@ -118,7 +118,7 @@ pub fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .text_size(px(11.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(haven_ui::FontWeight::SEMIBOLD)
         .text_color(t.text_muted)
         .child(label.into())
 }
@@ -171,19 +171,23 @@ pub fn fallback_icon(is_dir: bool, ext: &str) -> &'static str {
 /// width yet, so the ellipsis is never applied and long names are just cut
 /// off. A one-line clamp with normal wrapping is re-measured at the real
 /// width.
-pub trait Ellipsis: gpui::Styled + Sized {
+pub trait Ellipsis: haven_ui::Styled + Sized {
     fn ellipsis(self) -> Self {
         self.overflow_hidden().line_clamp(1).text_ellipsis()
     }
 }
 
-impl<T: gpui::Styled> Ellipsis for T {}
+impl<T: haven_ui::Styled> Ellipsis for T {}
 
 /// A small hover tooltip (use with `.tooltip(|_, cx| tooltip("…", cx))`).
 pub struct Tooltip(SharedString);
 
-impl gpui::Render for Tooltip {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+impl haven_ui::Render for Tooltip {
+    fn render(
+        &mut self,
+        _: &mut haven_ui::Window,
+        cx: &mut haven_ui::Context<Self>,
+    ) -> impl IntoElement {
         let t = theme(cx);
         div()
             .px(px(8.))
@@ -199,8 +203,8 @@ impl gpui::Render for Tooltip {
     }
 }
 
-pub fn tooltip(text: impl Into<SharedString>, cx: &mut App) -> gpui::AnyView {
-    use gpui::AppContext as _;
+pub fn tooltip(text: impl Into<SharedString>, cx: &mut App) -> haven_ui::AnyView {
+    use haven_ui::AppContext as _;
     let text = text.into();
     cx.new(|_| Tooltip(text)).into()
 }

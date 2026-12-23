@@ -447,14 +447,14 @@ impl Element for UniformList {
                         scroll_offset = *updated_scroll_offset
                     }
 
-                    let first_visible_element_ix =
-                        (-(scroll_offset.y + padding.top) / item_height).floor() as usize;
-                    let last_visible_element_ix = ((-scroll_offset.y + padded_bounds.size.height)
-                        / item_height)
-                        .ceil() as usize;
-
-                    let visible_range = first_visible_element_ix
-                        ..cmp::min(last_visible_element_ix, self.item_count);
+                    // HEMLOCK: compute the half-open interval once for the
+                    // viewport. Only visible children enter the element arena.
+                    let visible_range = hemlock::rows(
+                        self.item_count,
+                        -(scroll_offset.y + padding.top).0,
+                        (-scroll_offset.y + padded_bounds.size.height).0,
+                        item_height.0,
+                    );
 
                     let items = if y_flipped {
                         let flipped_range = self.item_count.saturating_sub(visible_range.end)

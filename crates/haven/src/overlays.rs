@@ -3,16 +3,16 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{
+use haven_core::fuzzy::{FuzzyFinder, FuzzyMatch};
+use haven_core::ops::{BulkRename, CaseChange, Conflict, OpKind};
+use haven_core::{Entry, Tag, TagColor, tildify};
+use haven_ui::{
     Action, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, ScrollHandle,
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
     UniformListScrollHandle, Window, anchored, deferred, div, prelude::FluentBuilder, px,
     uniform_list,
 };
-use haven_core::fuzzy::{FuzzyFinder, FuzzyMatch};
-use haven_core::ops::{BulkRename, CaseChange, Conflict, OpKind};
-use haven_core::{Entry, Tag, TagColor, tildify};
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
 
 use crate::actions::*;
@@ -275,7 +275,7 @@ fn tag_ring(on: bool, t: &Theme) -> (Hsla, Option<Hsla>) {
     if on {
         (t.text, None)
     } else {
-        (gpui::transparent_black(), Some(t.text_muted))
+        (haven_ui::transparent_black(), Some(t.text_muted))
     }
 }
 
@@ -324,7 +324,7 @@ pub fn render_context_menu(ws: &Workspace, cx: &mut Context<Workspace>) -> Optio
                             .border_1()
                             .border_color(ring)
                             .when(*on, |d| {
-                                d.child(icon("check").size(px(11.)).text_color(gpui::white()))
+                                d.child(icon("check").size(px(11.)).text_color(haven_ui::white()))
                             })
                             .when_some(hover_ring, |d, h| d.hover(move |s| s.border_color(h)))
                             .on_click(cx.listener(move |ws, _, window, cx| {
@@ -363,7 +363,7 @@ pub fn render_context_menu(ws: &Workspace, cx: &mut Context<Workspace>) -> Optio
                         .rounded(px(6.))
                         .text_size(px(13.))
                         .text_color(color)
-                        .hover(|s| s.bg(t.accent).text_color(gpui::white()))
+                        .hover(|s| s.bg(t.accent).text_color(haven_ui::white()))
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.dispatch_menu_action(action.boxed_clone(), window, cx)
                         }))
@@ -983,7 +983,7 @@ pub fn apply_bulk_rename(ws: &mut Workspace, window: &mut Window, cx: &mut Conte
 
 // ------------------------------------------------------------------ rendering
 
-fn panel(width: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
+fn panel(width: f32, cx: &App) -> haven_ui::Stateful<haven_ui::Div> {
     let t = theme(cx);
     div()
         .id("overlay-panel")
@@ -999,7 +999,7 @@ fn panel(width: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-fn field_box(field: &Entity<TextField>, icon_name: &str, error: bool, cx: &App) -> gpui::Div {
+fn field_box(field: &Entity<TextField>, icon_name: &str, error: bool, cx: &App) -> haven_ui::Div {
     let t = theme(cx);
     div()
         .flex()
@@ -1561,7 +1561,7 @@ pub fn render_overlay(
                                 .border_color(if c == color {
                                     t.text
                                 } else {
-                                    gpui::transparent_black()
+                                    haven_ui::transparent_black()
                                 })
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |ws, _, _, cx| {
@@ -1730,7 +1730,7 @@ mod tests {
         // Off: no ring, and hovering shows a muted one.
         assert_eq!(
             tag_ring(false, &t),
-            (gpui::transparent_black(), Some(t.text_muted))
+            (haven_ui::transparent_black(), Some(t.text_muted))
         );
     }
 }

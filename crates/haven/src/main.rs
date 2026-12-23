@@ -1,7 +1,11 @@
 //! Haven — a fast, keyboard-first file manager for macOS.
 
+// The inherited derive and test macros still expand to the name gpui.
+extern crate haven_ui as gpui;
+
 mod actions;
 mod assets;
+mod hemlock_views;
 mod icons;
 mod native_drag;
 mod overlays;
@@ -18,7 +22,7 @@ mod workspace_view;
 
 use std::path::PathBuf;
 
-use gpui::{
+use haven_ui::{
     App, AppContext, Application, Bounds, Menu, MenuItem, TitlebarOptions,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
@@ -48,7 +52,7 @@ fn initial_tabs(cx: &App, args: &[PathBuf]) -> (Vec<Location>, usize) {
 /// `HAVEN_DISPLAY=<n>` opens the window on the n-th display (0-based, in
 /// `cx.displays()` order). Used by validation runs to keep Haven visible on a
 /// secondary screen while the main one is busy.
-fn target_display(cx: &App) -> Option<gpui::DisplayId> {
+fn target_display(cx: &App) -> Option<haven_ui::DisplayId> {
     let n: usize = std::env::var("HAVEN_DISPLAY").ok()?.parse().ok()?;
     cx.displays().get(n).map(|d| d.id())
 }
@@ -88,7 +92,7 @@ pub fn apply_font_smoothing(cx: &App) {
         Ok("1") => true,
         _ => Store::get(cx).font_smoothing,
     };
-    gpui::set_font_smoothing(on);
+    haven_ui::set_font_smoothing(on);
 }
 
 fn open_window(cx: &mut App, args: Vec<PathBuf>) -> WindowHandle<Workspace> {
@@ -131,7 +135,7 @@ fn open_window(cx: &mut App, args: Vec<PathBuf>) -> WindowHandle<Workspace> {
 }
 
 /// Puts Finder's frosted sidebar material behind the window content.
-fn install_backdrop(window: &gpui::Window) {
+fn install_backdrop(window: &haven_ui::Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;

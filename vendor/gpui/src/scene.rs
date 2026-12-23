@@ -6,13 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, Pixels,
-    Point, Radians, ScaledPixels, Size, bounds_tree::BoundsTree, point,
+    Point, Radians, ScaledPixels, Size, point,
 };
 use std::{
     fmt::Debug,
-    iter::Peekable,
     ops::{Add, Range, Sub},
-    slice,
 };
 
 #[allow(non_camel_case_types, unused)]
@@ -22,9 +20,9 @@ pub(crate) type DrawOrder = u32;
 
 #[derive(Default)]
 pub(crate) struct Scene {
-    pub(crate) paint_operations: Vec<PaintOperation>,
-    primitive_bounds: BoundsTree<ScaledPixels>,
-    layer_stack: Vec<DrawOrder>,
+    // HEMLOCK: a single payload per draw. The compact Blood display list
+    // retains original submission IDs for frame replay.
+    display: hemlock::DisplayList,
     pub(crate) shadows: Vec<Shadow>,
     pub(crate) quads: Vec<Quad>,
     pub(crate) paths: Vec<Path<ScaledPixels>>,
@@ -36,9 +34,7 @@ pub(crate) struct Scene {
 
 impl Scene {
     pub fn clear(&mut self) {
-        self.paint_operations.clear();
-        self.primitive_bounds.clear();
-        self.layer_stack.clear();
+        self.display.clear();
         self.paths.clear();
         self.shadows.clear();
         self.quads.clear();
@@ -49,150 +45,147 @@ impl Scene {
     }
 
     pub fn len(&self) -> usize {
-        self.paint_operations.len()
+        self.display.len()
     }
 
     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
-        let order = self.primitive_bounds.insert(bounds);
-        self.layer_stack.push(order);
-        self.paint_operations
-            .push(PaintOperation::StartLayer(bounds));
+        self.display.push(hemlock::Draw {
+            bounds: edges(bounds),
+            kind: hemlock::PUSH_LAYER,
+            ..Default::default()
+        });
     }
 
     pub fn pop_layer(&mut self) {
-        self.layer_stack.pop();
-        self.paint_operations.push(PaintOperation::EndLayer);
+        self.display.push(hemlock::Draw {
+            kind: hemlock::POP_LAYER,
+            ..Default::default()
+        });
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        let mut primitive = primitive.into();
-        let clipped_bounds = primitive
+        let primitive = primitive.into();
+        let clipped = primitive
             .bounds()
             .intersect(&primitive.content_mask().bounds);
-
-        if clipped_bounds.is_empty() {
+        if clipped.is_empty() {
             return;
         }
-
-        let order = self
-            .layer_stack
-            .last()
-            .copied()
-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
-        match &mut primitive {
-            Primitive::Shadow(shadow) => {
-                shadow.order = order;
-                self.shadows.push(shadow.clone());
-            }
-            Primitive::Quad(quad) => {
-                quad.order = order;
-                self.quads.push(quad.clone());
-            }
-            Primitive::Path(path) => {
-                path.order = order;
-                path.id = PathId(self.paths.len());
-                self.paths.push(path.clone());
-            }
-            Primitive::Underline(underline) => {
-                underline.order = order;
-                self.underlines.push(underline.clone());
-            }
-            Primitive::MonochromeSprite(sprite) => {
-                sprite.order = order;
-                self.monochrome_sprites.push(sprite.clone());
-            }
-            Primitive::PolychromeSprite(sprite) => {
-                sprite.order = order;
-                self.polychrome_sprites.push(sprite.clone());
-            }
-            Primitive::Surface(surface) => {
-                surface.order = order;
-                self.surfaces.push(surface.clone());
-            }
+        let mut draw = hemlock::Draw {
+            bounds: edges(clipped),
+            ..Default::default()
+        };
+        // Until the sealing pass the order field is a submission ID.
+        macro_rules! emit {
+            ($value:ident, $dst:ident, $kind:literal) => {{
+                draw.kind = $kind;
+                $value.order = self.display.push(draw);
+                self.$dst.push($value);
+            }};
         }
-        self.paint_operations
-            .push(PaintOperation::Primitive(primitive));
+        match primitive {
+            Primitive::Shadow(mut v) => emit!(v, shadows, 0),
+            Primitive::Quad(mut v) => emit!(v, quads, 1),
+            Primitive::Path(mut v) => {
+                v.id = PathId(self.paths.len());
+                emit!(v, paths, 2)
+            }
+            Primitive::Underline(mut v) => emit!(v, underlines, 3),
+            Primitive::MonochromeSprite(mut v) => {
+                draw.texture = v.tile.texture_id.index;
+                draw.tile = v.tile.tile_id.0;
+                emit!(v, monochrome_sprites, 4)
+            }
+            Primitive::PolychromeSprite(mut v) => {
+                draw.texture = v.tile.texture_id.index;
+                draw.tile = v.tile.tile_id.0;
+                emit!(v, polychrome_sprites, 5)
+            }
+            Primitive::Surface(mut v) => emit!(v, surfaces, 6),
+        }
     }
 
-    pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
-        for operation in &prev_scene.paint_operations[range] {
-            match operation {
-                PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
-                PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
-                PaintOperation::EndLayer => self.pop_layer(),
+    pub fn replay(&mut self, range: Range<usize>, prev: &Scene) {
+        for i in range {
+            let draw = prev.display.draws()[i];
+            let slot = prev.display.steps()[i].slot as usize;
+            match draw.kind {
+                0 => self.insert_primitive(prev.shadows[slot].clone()),
+                1 => self.insert_primitive(prev.quads[slot].clone()),
+                2 => self.insert_primitive(prev.paths[slot].clone()),
+                3 => self.insert_primitive(prev.underlines[slot].clone()),
+                4 => self.insert_primitive(prev.monochrome_sprites[slot].clone()),
+                5 => self.insert_primitive(prev.polychrome_sprites[slot].clone()),
+                6 => self.insert_primitive(prev.surfaces[slot].clone()),
+                hemlock::PUSH_LAYER | hemlock::POP_LAYER => {
+                    self.display.push(draw);
+                }
+                _ => unreachable!("unknown Hemlock command"),
             }
         }
     }
 
     pub fn finish(&mut self) {
-        self.shadows.sort_by_key(|shadow| shadow.order);
-        self.quads.sort_by_key(|quad| quad.order);
-        self.paths.sort_by_key(|path| path.order);
-        self.underlines.sort_by_key(|underline| underline.order);
-        self.monochrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.surfaces.sort_by_key(|surface| surface.order);
-    }
-
-    #[cfg_attr(
-        all(
-            any(target_os = "linux", target_os = "freebsd"),
-            not(any(feature = "x11", feature = "wayland"))
-        ),
-        allow(dead_code)
-    )]
-    pub(crate) fn batches(&self) -> impl Iterator<Item = PrimitiveBatch<'_>> {
-        BatchIterator {
-            shadows: &self.shadows,
-            shadows_start: 0,
-            shadows_iter: self.shadows.iter().peekable(),
-            quads: &self.quads,
-            quads_start: 0,
-            quads_iter: self.quads.iter().peekable(),
-            paths: &self.paths,
-            paths_start: 0,
-            paths_iter: self.paths.iter().peekable(),
-            underlines: &self.underlines,
-            underlines_start: 0,
-            underlines_iter: self.underlines.iter().peekable(),
-            monochrome_sprites: &self.monochrome_sprites,
-            monochrome_sprites_start: 0,
-            monochrome_sprites_iter: self.monochrome_sprites.iter().peekable(),
-            polychrome_sprites: &self.polychrome_sprites,
-            polychrome_sprites_start: 0,
-            polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
-            surfaces: &self.surfaces,
-            surfaces_start: 0,
-            surfaces_iter: self.surfaces.iter().peekable(),
+        self.display.finish().expect("balanced paint layers");
+        let steps = self.display.steps();
+        // Apply the Blood destination permutation in place. Each swap puts
+        // one more payload at its final GPU offset. No second path/quad copy.
+        macro_rules! seal {
+            ($values:expr) => {{
+                let values = &mut $values;
+                for i in 0..values.len() {
+                    loop {
+                        let step = steps[values[i].order as usize];
+                        let slot = step.slot as usize;
+                        if slot == i {
+                            values[i].order = step.depth;
+                            break;
+                        }
+                        debug_assert!(slot > i);
+                        values.swap(i, slot);
+                    }
+                }
+            }};
         }
+        seal!(self.shadows);
+        seal!(self.quads);
+        seal!(self.paths);
+        seal!(self.underlines);
+        seal!(self.monochrome_sprites);
+        seal!(self.polychrome_sprites);
+        seal!(self.surfaces);
+    }
+
+    pub(crate) fn batches(&self) -> impl Iterator<Item = PrimitiveBatch<'_>> {
+        self.display.batches().iter().map(move |batch| {
+            let r = batch.range();
+            match batch.kind {
+                0 => PrimitiveBatch::Shadows(&self.shadows[r]),
+                1 => PrimitiveBatch::Quads(&self.quads[r]),
+                2 => PrimitiveBatch::Paths(&self.paths[r]),
+                3 => PrimitiveBatch::Underlines(&self.underlines[r]),
+                4 => PrimitiveBatch::MonochromeSprites {
+                    texture_id: self.monochrome_sprites[r.start].tile.texture_id,
+                    sprites: &self.monochrome_sprites[r],
+                },
+                5 => PrimitiveBatch::PolychromeSprites {
+                    texture_id: self.polychrome_sprites[r.start].tile.texture_id,
+                    sprites: &self.polychrome_sprites[r],
+                },
+                6 => PrimitiveBatch::Surfaces(&self.surfaces[r]),
+                _ => unreachable!("unknown Hemlock pipeline"),
+            }
+        })
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Default)]
-#[cfg_attr(
-    all(
-        any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
-    ),
-    allow(dead_code)
-)]
-pub(crate) enum PrimitiveKind {
-    Shadow,
-    #[default]
-    Quad,
-    Path,
-    Underline,
-    MonochromeSprite,
-    PolychromeSprite,
-    Surface,
-}
-
-pub(crate) enum PaintOperation {
-    Primitive(Primitive),
-    StartLayer(Bounds<ScaledPixels>),
-    EndLayer,
+fn edges(b: Bounds<ScaledPixels>) -> hemlock::Rect {
+    hemlock::Rect {
+        left: b.origin.x.0,
+        top: b.origin.y.0,
+        right: b.right().0,
+        bottom: b.bottom().0,
+    }
 }
 
 #[derive(Clone)]
@@ -228,198 +221,6 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
-        }
-    }
-}
-
-#[cfg_attr(
-    all(
-        any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
-    ),
-    allow(dead_code)
-)]
-struct BatchIterator<'a> {
-    shadows: &'a [Shadow],
-    shadows_start: usize,
-    shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
-    quads: &'a [Quad],
-    quads_start: usize,
-    quads_iter: Peekable<slice::Iter<'a, Quad>>,
-    paths: &'a [Path<ScaledPixels>],
-    paths_start: usize,
-    paths_iter: Peekable<slice::Iter<'a, Path<ScaledPixels>>>,
-    underlines: &'a [Underline],
-    underlines_start: usize,
-    underlines_iter: Peekable<slice::Iter<'a, Underline>>,
-    monochrome_sprites: &'a [MonochromeSprite],
-    monochrome_sprites_start: usize,
-    monochrome_sprites_iter: Peekable<slice::Iter<'a, MonochromeSprite>>,
-    polychrome_sprites: &'a [PolychromeSprite],
-    polychrome_sprites_start: usize,
-    polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
-    surfaces: &'a [PaintSurface],
-    surfaces_start: usize,
-    surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
-}
-
-impl<'a> Iterator for BatchIterator<'a> {
-    type Item = PrimitiveBatch<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut orders_and_kinds = [
-            (
-                self.shadows_iter.peek().map(|s| s.order),
-                PrimitiveKind::Shadow,
-            ),
-            (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
-            (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
-            (
-                self.underlines_iter.peek().map(|u| u.order),
-                PrimitiveKind::Underline,
-            ),
-            (
-                self.monochrome_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::MonochromeSprite,
-            ),
-            (
-                self.polychrome_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::PolychromeSprite,
-            ),
-            (
-                self.surfaces_iter.peek().map(|s| s.order),
-                PrimitiveKind::Surface,
-            ),
-        ];
-        orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
-
-        let first = orders_and_kinds[0];
-        let second = orders_and_kinds[1];
-        let (batch_kind, max_order_and_kind) = if first.0.is_some() {
-            (first.1, (second.0.unwrap_or(u32::MAX), second.1))
-        } else {
-            return None;
-        };
-
-        match batch_kind {
-            PrimitiveKind::Shadow => {
-                let shadows_start = self.shadows_start;
-                let mut shadows_end = shadows_start + 1;
-                self.shadows_iter.next();
-                while self
-                    .shadows_iter
-                    .next_if(|shadow| (shadow.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    shadows_end += 1;
-                }
-                self.shadows_start = shadows_end;
-                Some(PrimitiveBatch::Shadows(
-                    &self.shadows[shadows_start..shadows_end],
-                ))
-            }
-            PrimitiveKind::Quad => {
-                let quads_start = self.quads_start;
-                let mut quads_end = quads_start + 1;
-                self.quads_iter.next();
-                while self
-                    .quads_iter
-                    .next_if(|quad| (quad.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    quads_end += 1;
-                }
-                self.quads_start = quads_end;
-                Some(PrimitiveBatch::Quads(&self.quads[quads_start..quads_end]))
-            }
-            PrimitiveKind::Path => {
-                let paths_start = self.paths_start;
-                let mut paths_end = paths_start + 1;
-                self.paths_iter.next();
-                while self
-                    .paths_iter
-                    .next_if(|path| (path.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    paths_end += 1;
-                }
-                self.paths_start = paths_end;
-                Some(PrimitiveBatch::Paths(&self.paths[paths_start..paths_end]))
-            }
-            PrimitiveKind::Underline => {
-                let underlines_start = self.underlines_start;
-                let mut underlines_end = underlines_start + 1;
-                self.underlines_iter.next();
-                while self
-                    .underlines_iter
-                    .next_if(|underline| (underline.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    underlines_end += 1;
-                }
-                self.underlines_start = underlines_end;
-                Some(PrimitiveBatch::Underlines(
-                    &self.underlines[underlines_start..underlines_end],
-                ))
-            }
-            PrimitiveKind::MonochromeSprite => {
-                let texture_id = self.monochrome_sprites_iter.peek().unwrap().tile.texture_id;
-                let sprites_start = self.monochrome_sprites_start;
-                let mut sprites_end = sprites_start + 1;
-                self.monochrome_sprites_iter.next();
-                while self
-                    .monochrome_sprites_iter
-                    .next_if(|sprite| {
-                        (sprite.order, batch_kind) < max_order_and_kind
-                            && sprite.tile.texture_id == texture_id
-                    })
-                    .is_some()
-                {
-                    sprites_end += 1;
-                }
-                self.monochrome_sprites_start = sprites_end;
-                Some(PrimitiveBatch::MonochromeSprites {
-                    texture_id,
-                    sprites: &self.monochrome_sprites[sprites_start..sprites_end],
-                })
-            }
-            PrimitiveKind::PolychromeSprite => {
-                let texture_id = self.polychrome_sprites_iter.peek().unwrap().tile.texture_id;
-                let sprites_start = self.polychrome_sprites_start;
-                let mut sprites_end = self.polychrome_sprites_start + 1;
-                self.polychrome_sprites_iter.next();
-                while self
-                    .polychrome_sprites_iter
-                    .next_if(|sprite| {
-                        (sprite.order, batch_kind) < max_order_and_kind
-                            && sprite.tile.texture_id == texture_id
-                    })
-                    .is_some()
-                {
-                    sprites_end += 1;
-                }
-                self.polychrome_sprites_start = sprites_end;
-                Some(PrimitiveBatch::PolychromeSprites {
-                    texture_id,
-                    sprites: &self.polychrome_sprites[sprites_start..sprites_end],
-                })
-            }
-            PrimitiveKind::Surface => {
-                let surfaces_start = self.surfaces_start;
-                let mut surfaces_end = surfaces_start + 1;
-                self.surfaces_iter.next();
-                while self
-                    .surfaces_iter
-                    .next_if(|surface| (surface.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    surfaces_end += 1;
-                }
-                self.surfaces_start = surfaces_end;
-                Some(PrimitiveBatch::Surfaces(
-                    &self.surfaces[surfaces_start..surfaces_end],
-                ))
-            }
         }
     }
 }

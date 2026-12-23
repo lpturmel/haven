@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-gpui.workspace = true
+haven-ui.workspace = true
 haven-core.workspace = true
 haven-highlight.workspace = true
 haven-macos.workspace = true
@@ -23,5 +23,5 @@ smol.workspace = true
 unicode-segmentation = "1"
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+haven-ui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

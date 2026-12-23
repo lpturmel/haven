@@ -4,3 +4,6 @@
 # software factory (local state)
 factory/jobs/
 factory/worktrees/
+
+# Local Blood compiler state
+.blood/
