@@ -49,7 +49,9 @@ priv fn Workspace.reorder_tags(mut s: Workspace) {
             if selection.has(i) { selected[s.order[i.to_u64()].to_u64()] = 1 }
         }
     }
-    let cursor = s.order.get((selection.cursor ?? std.u32.MAX).to_u64()) ?? std.u32.MAX
+    let (first,end) = viewport_rows(s)
+    let position = (selection.cursor ?? std.u32.MAX).to_u64()
+    let cursor = s.order.get(position) ?? std.u32.MAX
     let anchor = s.order.get((selection.anchor ?? std.u32.MAX).to_u64()) ?? std.u32.MAX
     s.project()
     let result = hemlock.Selection {}
@@ -67,6 +69,9 @@ priv fn Workspace.reorder_tags(mut s: Workspace) {
     result.cursor = new_cursor
     result.anchor = new_anchor
     s.tabs[s.active].selected = move result
+    // Keep a revealed file on screen, respecting a user who has already
+    // scrolled away from that file while the tags were loading.
+    if position>=first && position<end { s.reveal_row() }
 }
 
 fn Workspace.receive_tags(mut s: Workspace, jobs: haven_files.Jobs, id: u64, move tags: Map<str,Vec<haven_files.Tag>>) {
@@ -172,5 +177,27 @@ test "large directory tag edits include offscreen files, reuse known negatives a
             std.tasks.Task.join_ok(move worker)
         }
         jobs.release()
+    }
+}
+
+test "a deferred tag sort keeps a revealed file visible without undoing manual scrolling" {
+    for scrolled in [false,true] {
+        let s = restore(haven_files.AppState {},"/sample",["/sample"])
+        s.prefs.default_sort.click("Tags",false)
+        s.rows_height = 130.0
+        let listing = haven_files.Listing { reveal_file:"/sample/item-400",deferred_tags:true }
+        for i in 0..401 {
+            let name = "item-$i"
+            listing.entries.push(haven_files.Entry {
+                name:name.clone(),path:"/sample/$name",sort_key:haven_files.natural_key(name)
+            })
+        }
+        s.accept(0,move listing)
+        assert s.tabs[0].selected.cursor == .Some(400) && s.tabs[0].offset > 9000.0
+        if scrolled { s.tabs[0].offset = 520.0 }
+        s.listing.entries[400].tags.push(haven_files.Tag { name:"Red" })
+        s.reorder_tags()
+        assert s.order[0]==400 && s.tabs[0].selected.cursor == .Some(0)
+        assert s.tabs[0].offset == if scrolled { 520.0f32 } else { 0.0f32 }
     }
 }
