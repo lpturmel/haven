@@ -5,8 +5,7 @@ description: Validate a Haven change end to end with the 3-tier check from AGENT
 
 # Verify a Haven change
 
-You are validating, not authoring. Judge the change from its diff and from
-the app itself, not from the author's description. Report what you saw,
+Validate independently using the diff and the running app. Report what you saw,
 including failures, with evidence (test output, screenshots, measurements).
 
 ## 0. Scope
@@ -20,12 +19,12 @@ including failures, with evidence (test output, screenshots, measurements).
    | Drive eject | [references/eject.md](references/eject.md) |
    | Drag and drop in and out | [references/drag-and-drop.md](references/drag-and-drop.md) |
    | Settings window and menu bar | [references/settings.md](references/settings.md) |
-   | Text sharpness, font smoothing, gpui patches | [references/font-rendering.md](references/font-rendering.md) |
+   | Text sharpness, font smoothing, Hemlock Ink | [references/font-rendering.md](references/font-rendering.md) |
    | Hover states, spacing, alignment, List columns | [references/hover-and-layout.md](references/hover-and-layout.md) |
 
    Anything else gets the generic tier-3 checklist in AGENTS.md.
 
-## 1. Tier 1: unit tests
+## Tier 1 · Blood unit tests
 
 ```bash
 scripts/blood.sh test
@@ -35,13 +34,14 @@ All suites must pass. Check the PR adds or extends tests for the logic it
 changes (mostly `files/`). A test that fails once and passes on rerun is
 still a finding: name it in the report, and fix it if the PR touched it.
 
-## 2. Tier 2: integration and build
+## Tier 2 · Integration and build
 
-- Hemlock input and view tests in `app/` cover the changed behavior. Prefer real event sequences and synthetic data with isolated state.
-- `scripts/bundle-macos.sh` builds and verifies the signed release.
-- `scripts/blood.sh check` and `scripts/blood.sh lint` pass.
+- Check `app/interaction_tests.blood` and `app/async_tests.blood` for coverage of changed interactions. These run offscreen with Hemlock events and isolated state. Record uncovered native interactions for tier 3.
+- Run `factory/checks.sh` for Blood check, lint, workspace tests and a release executable. Its test step includes tier 1.
+- Run `scripts/bundle-macos.sh` to build and verify the signed release. `scripts/deps.sh` prepares the Hemlock revision from `hemlock.rev` automatically.
+- For performance changes record medians from `scripts/blood.sh run --release haven_file_perf.main`. Report timings separately from the test count.
 
-## 3. Tier 3: the real app
+## Tier 3 · The running app
 
 ### Ground rules (read before launching anything)
 
@@ -58,20 +58,24 @@ still a finding: name it in the report, and fix it if the PR touched it.
   `pgrep -fl MacOS/haven`. Don't kill instances you didn't start. Target
   yours by PID (the helper below) instead.
 - **Isolated state.** Always `--env HAVEN_STATE_DIR=$(mktemp -d)`.
-- **Scratch only.** Fixtures, disk images and captures go under `/tmp` or
-  your scratchpad, never into the repo or the owner's folders.
+- **Scratch only.** Keep manual fixtures, disk images and captures in `/tmp`
+  or your scratchpad. Leave generated reports in ignored build output or
+  scratch space. Never commit captures or use the owner's folders.
 
 ### Launch and capture your own build
 
 ```bash
-PROFILE=debug scripts/bundle-macos.sh
-FIX=$(mktemp -d /tmp/haven-verify.XXXXXX); mkdir -p "$FIX/docs" "$FIX/src"; echo hi > "$FIX/a.txt"
-open -g -n --env HAVEN_STATE_DIR=$(mktemp -d) --env HAVEN_DISPLAY=1 \
+PROFILE=release scripts/bundle-macos.sh
+FIX=$(mktemp -d /tmp/haven-verify.XXXXXX)
+mkdir -p "$FIX/docs" "$FIX/src"
+echo hi > "$FIX/a.txt"
+STATE=$(mktemp -d /tmp/haven-state.XXXXXX)
+open -g -n --env HAVEN_STATE_DIR="$STATE" --env HAVEN_DISPLAY=1 \
   target/bundle/Haven.app --args "$FIX"
 sleep 4
 PID=$(pgrep -n -f "$PWD/target/bundle/Haven.app/Contents/MacOS/haven")
 read WID BOUNDS < <(swift scripts/haven-window.swift bounds "$PID")
-screencapture -x -o -l "$WID" /tmp/haven-verify-window.png
+screencapture -x -o -l "$WID" "$STATE/window.png"
 ```
 
 Dev env vars:
@@ -85,9 +89,12 @@ Dev env vars:
 
 `scripts/visual-check.sh` (required, must exit 0) finds, captures and quits
 its own instance by bundle path and PID, so it runs next to other Havens.
-Never quit by bundle id (`quit app id "dev.haven.app"`): that can hit the
-owner's copy. Note that the script brings its window forward, so the screen
-rule above applies to it too.
+Stop only the PID you launched. Close your manual test instance before
+running the script against the same checkout. Use `PROFILE=release scripts/visual-check.sh` when the screen is free.
+Review every entry in `target/visual/captures.txt`. When the screen is busy,
+use `VISUAL_WINDOW_ONLY=1 PROFILE=release scripts/visual-check.sh`. This
+leaves focus alone and skips the composite sidebar luminance check. Record
+that check as pending whenever the composite was skipped.
 
 ### Driving the app
 
