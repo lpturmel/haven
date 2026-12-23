@@ -5,12 +5,17 @@ Package {
         symbols: [
             "localtime_r", "time", "statfs", "getfsstat", "getattrlistbulk",
             "getxattr", "setxattr", "removexattr", "renamex_np", "fnmatch",
+            "NSWorkspace", "sharedWorkspace", "activateFileViewerSelectingURLs:",
+            "NSUserDefaults", "standardUserDefaults", "stringForKey:",
+            "volatileDomainForName:", "setVolatileDomain:forName:",
+            "NSMutableDictionary", "dictionary", "addEntriesFromDictionary:", "setObject:forKey:",
+            "NSMutableArray", "array", "addObject:",
             "NSRegularExpression", "regularExpressionWithPattern:options:error:",
             "stringByReplacingMatchesInString:options:range:withTemplate:",
             "CF*", "NSFileManager", "defaultManager", "objc_autoreleasePoolPush",
             "objc_autoreleasePoolPop", "trashItemAtURL:resultingItemURL:error:",
             "moveItemAtURL:toURL:error:", "copyItemAtURL:toURL:error:"
         ]
-        macos: Link { frameworks: ["Foundation", "CoreFoundation"] }
+        macos: Link { frameworks: ["Foundation", "CoreFoundation", "AppKit"] }
     }
 }

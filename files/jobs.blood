@@ -4,10 +4,11 @@ pub enum Job {
     PreviewRename { id: u64, paths: Vec<str>, spec: BulkRename }
     ReadTags { id: u64, packed: Vec<u8> }
     Find { id: u64, root: str, query: str, show_hidden: bool, respect_gitignore: bool }
-    Size { id: u64, path: str }
+    Size { id: u64, row: u32, path: str }
     Tagged { id: u64, name: str }
     Resolve { id: u64, input: str, cwd: str }
     Open { path: str, mode: str, app: str }
+    Reveal { id: u64, paths: Vec<str> }
     Eject(str)
     Change { id: u64, operation: Operation }
     Preview { id: u64, path: str }
@@ -23,9 +24,10 @@ pub enum Reply {
     Renames { id: u64, preview: RenamePreview }
     TagRows { id: u64, tags: Map<str, Vec<Tag>> }
     Found { id: u64, matches: Vec<FuzzyMatch> }
-    Size { id: u64, path: str, bytes: u64 }
+    Size { id: u64, row: u32, bytes: Option<u64> }
     Resolved { id: u64, path: str, select: str }
     Opened(str)
+    RevealError { id: u64, message: str }
     Ejected(str)
     Changed { id: u64, result: Change }
     Preview { id: u64, preview: Preview }
@@ -46,6 +48,7 @@ pub struct Jobs {
     priv state_file: str
     priv scans: std.sync.Channel<Job>
     priv latest_tags: std.sync.Atomic<u64>
+    priv latest_sizes: std.sync.Atomic<u64>
     priv latest: std.sync.Atomic<u64>
     priv outstanding: std.sync.Atomic<u64>
     priv watching: std.sync.Atomic<bool>
@@ -64,6 +67,7 @@ pub fn Jobs.at(home: str, file: str) -> Jobs {
         state_file: file.clone()
         scans: std.sync.Channel.unbounded<Job>()
         latest_tags: std.sync.Atomic.new<u64>(0)
+        latest_sizes: std.sync.Atomic.new<u64>(0)
         latest: std.sync.Atomic.new<u64>(0)
         outstanding: std.sync.Atomic.new<u64>(0)
         watching: std.sync.Atomic.new<bool>(false)
@@ -74,6 +78,7 @@ pub fn Jobs.at(home: str, file: str) -> Jobs {
 }
 
 pub fn Jobs.submit(j: Jobs, move request: Job) {
+    if request is .Size { id, .. } { j.latest_sizes.store(id, .Release) }
     if request is .Find { id, .. } { j.latest.store(id, .Release) }
     if request is .ReadTags { id, .. } {
         j.latest_tags.store(id, .Release)
@@ -105,11 +110,14 @@ pub fn Jobs.wait(j: Jobs) -> Option<Reply> {
 
 pub fn Jobs.cancel_tags(j: Jobs) { j.latest_tags.store(std.u64.MAX, .Release) }
 
+pub fn Jobs.cancel_sizes(j: Jobs) { j.latest_sizes.store(std.u64.MAX, .Release) }
+
 pub fn Jobs.cancel_find(j: Jobs) { j.latest.store(std.u64.MAX, .Release) }
 
 pub fn Jobs.stop(j: Jobs) {
     j.stopping.store(true, .Release)
     j.cancel_tags()
+    j.cancel_sizes()
     j.cancel_find()
     j.scans.close()
     j.pending.close()
@@ -138,13 +146,15 @@ priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc
             if j.latest.load(.Acquire) != id { return .Unchanged }
             .Found { id, matches: move matches }
         }
-        .Size { id, path } => {
-            let bytes = folder_size(path, j.stopping)
-            .Size { id, path: move path, bytes }
+        .Size { id, row, path } => {
+            let bytes = folder_size(path, id, j.latest_sizes)
+            if j.latest_sizes.load(.Acquire) != id { return .Unchanged }
+            .Size { id, row, bytes }
         }
         .Tagged { id, name } => .Listed { id, listing: tagged(name) }
         .Resolve { id, input, cwd } => resolve_location(id, input, cwd, j.home)
         .Open { path, mode, app } => open_item(path, mode, app)
+        .Reveal { id, paths } => reveal_in_finder(id, paths)
         .Eject(mount) => eject(mount)
         .Change { id, operation } => .Changed { id, result: change(operation) }
         .Preview { id, path } => .Preview { id, preview: preview(path) }

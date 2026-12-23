@@ -28,7 +28,6 @@ priv fn open_item(path: str, mode: str, app: str) -> Reply needs { std.sys.Proce
             args.push("-a")
             args.push(app.clone())
         }
-        "Reveal" => args.push("-R")
         "Editor" => {
             // A file or saved setting is never interpolated into a shell command.
             let parts = std.text.split_whitespace(app)
@@ -43,6 +42,90 @@ priv fn open_item(path: str, mode: str, app: str) -> Reply needs { std.sys.Proce
     let out = run_command(cmd, move args)
     if succeeded(out) { .Opened(path.clone()) }
     else { .Error(if out.stderr.is_empty() { "Cannot open $path" } else { out.stderr.trim() }) }
+}
+
+// Build file URLs directly from literal filesystem paths. lstat preserves the
+// name of a symlink (even a broken one) and gives real folders a directory URL.
+priv fn finder_urls(paths: [str]) -> std.ffi.Ptr<u8> needs { Darwin, std.os.Libc } {
+    let urls = Darwin.url_array(Darwin.array_class())
+    for path in paths {
+        if !path.starts_with("/") || path.contains("\u{0}") { continue }
+        let stat = std.os.lstat(path) ?? { continue }
+        let url = Darwin.file_url(0, path, (std.sys.stat_mode(stat) & 0xf000) == 0x4000)
+        if url == 0 { continue }
+        Darwin.add_url(urls, url)
+        Darwin.release(url)
+    }
+    urls
+}
+
+priv fn mask_viewer(defaults: std.ffi.Ptr<u8>, domain: u64, key: u64) -> u64 needs { Darwin } {
+    let empty = Darwin.cf_string(0, "", UTF8, false)
+    defer Darwin.release(empty)
+    let previous = Darwin.arguments(defaults,domain)
+    let local = Darwin.dictionary(Darwin.dictionary_class())
+    if previous != 0 { Darwin.copy_entries(local,previous) }
+    Darwin.set_entry(local,empty,key)
+    Darwin.set_arguments(defaults,local.raw(),domain)
+    if previous == 0 { Darwin.dictionary(Darwin.dictionary_class()).raw() } else { previous }
+}
+
+// NSWorkspace forwards URLs to the configured NSFileViewer, including Haven
+// itself. Even setting it to Finder's bundle ID would *open* the documents.
+// Mask that replacement only for this call, in the process-local argument
+// domain. Never write a preference or change the user's folder association.
+priv fn select_in_finder(urls: std.ffi.Ptr<u8>) needs { Darwin } {
+    let defaults = Darwin.defaults(Darwin.defaults_class())
+    let key = Darwin.cf_string(0, "NSFileViewer", UTF8, false)
+    defer Darwin.release(key)
+    if Darwin.preference(defaults,key) == 0 {
+        Darwin.reveal(Darwin.workspace(Darwin.workspace_class()), urls)
+        return
+    }
+    let domain = Darwin.cf_string(0, "NSArgumentDomain", UTF8, false)
+    defer Darwin.release(domain)
+    let previous = mask_viewer(defaults,domain,key)
+    defer Darwin.set_arguments(defaults,previous,domain)
+    Darwin.reveal(Darwin.workspace(Darwin.workspace_class()), urls)
+}
+
+test "Finder routing masks the replacement viewer only for this process and restores other arguments" {
+    provide { Darwin } {
+        let pool = Darwin.pool()
+        defer Darwin.pop(pool)
+        let defaults = Darwin.defaults(Darwin.defaults_class())
+        let domain = Darwin.cf_string(0, "NSArgumentDomain", UTF8, false)
+        defer Darwin.release(domain)
+        let key = Darwin.cf_string(0, "NSFileViewer", UTF8, false)
+        defer Darwin.release(key)
+        let viewer = Darwin.cf_string(0, "dev.haven.app", UTF8, false)
+        defer Darwin.release(viewer)
+        let other = Darwin.cf_string(0, "HavenFixture", UTF8, false)
+        defer Darwin.release(other)
+        let original = mask_viewer(defaults,domain,key)
+        defer Darwin.set_arguments(defaults,original,domain)
+        let fixture = Darwin.dictionary(Darwin.dictionary_class())
+        Darwin.set_entry(fixture,viewer,key)
+        Darwin.set_entry(fixture,viewer,other)
+        Darwin.set_arguments(defaults,fixture.raw(),domain)
+        let previous = mask_viewer(defaults,domain,key)
+        assert Darwin.preference(defaults,key) != 0 && cf_text(Darwin.preference(defaults,key)).is_empty()
+        assert cf_text(Darwin.preference(defaults,other)) == "dev.haven.app"
+        Darwin.set_arguments(defaults,previous,domain)
+        assert cf_text(Darwin.preference(defaults,key)) == "dev.haven.app"
+    }
+}
+
+priv fn reveal_in_finder(id: u64, paths: [str]) -> Reply needs { Darwin, std.os.Libc } {
+    let pool = Darwin.pool()
+    defer Darwin.pop(pool)
+    let urls = finder_urls(paths)
+    let found = Darwin.count(urls.raw()).to_u64()
+    if found == 0 { return .RevealError { id, message:"No items available to show in Finder" } }
+    select_in_finder(urls)
+    if found < paths.len() { return .RevealError { id, message:"Some items were unavailable to show in Finder" } }
+    // Revealing a selection must not add it to the history of opened files.
+    .Unchanged
 }
 
 priv struct Disk {
@@ -194,4 +277,33 @@ priv fn resolve_location(id: u64, input: str, cwd: str, home: str) -> Reply need
     let st = std.sys.Fs.stat(resolved) ?? { return .Error("No such file or folder: $path") }
     if st.kind is .Dir { .Resolved { id, path: move resolved, select: "" } }
     else { .Resolved { id, path: parent(resolved), select: move resolved } }
+}
+
+test "Finder receives literal file URLs for multiple folders, bundles, files and links" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let pool = Darwin.pool()
+        defer Darwin.pop(pool)
+        let app = join(root, "A #100%.app")
+        let folder = join(root, "Sub folder")
+        let file = join(folder, r"café %20 $HOME.txt")
+        let link = join(root, "dangling")
+        let missing = join(root, "gone")
+        std.sys.Fs.make_dir_all(app) ?? { assert false }
+        std.sys.Fs.make_dir_all(folder) ?? { assert false }
+        std.sys.write_text(file,"text") ?? { assert false }
+        std.os.symlink(missing,link) ?? { assert false }
+        let paths = [file.clone(),app.clone(),folder.clone(),link.clone(),missing.clone(),"relative"]
+        let urls = finder_urls(paths)
+        assert Darwin.count(urls.raw()) == 4
+        for i in 0..4 {
+            let text = Darwin.url_path(Darwin.item(urls.raw(),i.to_i64()),0)
+            assert text != 0
+            defer Darwin.release(text)
+            assert cf_text(text) == paths[i]
+        }
+        assert reveal_in_finder(7,[missing.clone()]) is .RevealError { id:7, .. }
+    }
 }

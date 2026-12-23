@@ -8,6 +8,7 @@ pub struct Entry {
     is_package: bool = false
     is_symlink: bool = false
     hidden: bool = false
+    dir_sized: bool = false
     modified_nsec: u32 = 0
     size: u64 = 0
     modified: i64 = 0
@@ -17,6 +18,12 @@ pub struct Entry {
 }
 
 pub fn Entry.is_navigable(e: Entry) -> bool { e.is_dir && !e.is_package }
+
+/// Directory metadata has no recursive byte count. Keep a completed empty
+/// scan distinct from a pending or unreadable directory.
+pub fn Entry.bytes(e: Entry) -> Option<u64> {
+    if e.is_dir && !e.dir_sized { .None } else { .Some(e.size) }
+}
 
 pub struct Listing {
     deferred_tags: bool = false

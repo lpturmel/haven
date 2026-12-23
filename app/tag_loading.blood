@@ -36,10 +36,10 @@ fn Workspace.fetch_tags(mut s: Workspace, jobs: haven_files.Jobs) {
     }
 }
 
-// Tags can arrive after the user has selected rows. Track the snapshot
+// Tags and sizes can arrive after the user has selected rows. Track the snapshot
 // indices through the sort, including a deselected anchor. Select All
 // retains its constant-space representation even in very large folders.
-priv fn Workspace.reorder_tags(mut s: Workspace) {
+fn Workspace.reorder_rows(mut s: Workspace) {
     let selection = std.mem.replace(mut s.tabs[s.active].selected,hemlock.Selection {})
     if selection.count==0 { s.project(); return }
     let n = s.count()
@@ -70,7 +70,7 @@ priv fn Workspace.reorder_tags(mut s: Workspace) {
     result.anchor = new_anchor
     s.tabs[s.active].selected = move result
     // Keep a revealed file on screen, respecting a user who has already
-    // scrolled away from that file while the tags were loading.
+    // scrolled away from that file while metadata was loading.
     if position>=first && position<end { s.reveal_row() }
 }
 
@@ -81,7 +81,7 @@ fn Workspace.receive_tags(mut s: Workspace, jobs: haven_files.Jobs, id: u64, mov
     if !tags.is_empty() {
         haven_files.apply_tag_rows(mut s.listing, s.tag_reads.pending, move tags)
         if s.tabs[s.active].sort.rank("Tags").is_some() {
-            s.reorder_tags()
+            s.reorder_rows()
         }
         s.dirty = true
     }
@@ -196,7 +196,7 @@ test "a deferred tag sort keeps a revealed file visible without undoing manual s
         assert s.tabs[0].selected.cursor == .Some(400) && s.tabs[0].offset > 9000.0
         if scrolled { s.tabs[0].offset = 520.0 }
         s.listing.entries[400].tags.push(haven_files.Tag { name:"Red" })
-        s.reorder_tags()
+        s.reorder_rows()
         assert s.order[0]==400 && s.tabs[0].selected.cursor == .Some(0)
         assert s.tabs[0].offset == if scrolled { 520.0f32 } else { 0.0f32 }
     }

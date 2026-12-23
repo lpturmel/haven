@@ -65,11 +65,12 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
             s.load(jobs)
             jobs.submit(.Volumes)
         }
-        .Size { id,path,bytes } => { if id==s.request { s.sizes.insert(move path,bytes) } }
+        .Size { id,row,bytes } => { s.receive_size(jobs,id,row,bytes); return }
         .Found { id,matches } => { if id==s.completion_id { s.matches=move matches } }
         .Listed { id, listing } => {
             if id==s.request {
                 s.accept(id,move listing)
+                s.queue_sizes(jobs,false)
                 s.peek(jobs)
                 if id!=0 && id==s.rename_listing { s.rename_listing=0; s.edit(jobs,.Rename) }
             } else { s.column_reply(id,move listing) }
@@ -78,13 +79,17 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
         .Volumes(items) => {
             if s.volumes == items { return }
             if !s.menu.is_empty() && s.menu[0] is .Eject(i) {
-                if i>=items.len() || i>=s.volumes.len() || items[i].mount!=s.volumes[i].mount || !items[i].ejectable { s.menu.clear() }
+                if i>=items.len() || i>=s.volumes.len() || items[i].mount!=s.volumes[i].mount || !items[i].ejectable { s.close_menu() }
             }
             s.volumes = move items
         }
         .Preview { id,preview } => { if id==s.preview_id { s.preview = move preview } }
         .Completed { id,candidates } => { if id==s.completion_id { s.completions = move candidates } }
         .Changes { id, .. } => { if id==s.request { s.invalidate_images=true; s.refresh(jobs) } }
+        .RevealError { id,message } => {
+            if id!=s.reveal_id { return }
+            s.message = move message
+        }
         .Error(message) => s.message = move message
         _ => { return }
     }

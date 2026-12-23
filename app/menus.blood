@@ -22,6 +22,7 @@ fn menus(app: hemlock.native.App) needs { hemlock.native.Mac } {
     hemlock.native.separator(file)
     hemlock.native.item(file, "Open", "o", 31, cmd)
     hemlock.native.item(file, "Open in New Tab", "\r", 36, cmd)
+    hemlock.native.item(file, "Show in Finder", "r", 15, alt)
     hemlock.native.item(file, "Rename…", "\r", 36, hemlock.native.SHIFT)
     hemlock.native.item(file, "Bulk Rename…", "r", 15, shift)
     hemlock.native.item(file, "Duplicate", "d", 2, cmd)

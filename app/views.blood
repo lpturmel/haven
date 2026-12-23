@@ -72,7 +72,7 @@ fn files_list(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.in
             c.text(entry.name,left+43.0,cy,end-left-43.0,13.0,400,fg)
             if layout.date > 0.0 { c.text(haven_files.date_at(entry.modified,now),date+6.0,cy,138.0,13.0,400,MUTED) }
             if layout.size > 0.0 {
-                let label = if entry.is_dir { if s.sizes.lookup(entry.path) is .Some(bytes) { haven_files.size(bytes) } else { "--" } } else { haven_files.size(entry.size) }
+                let label = if entry.bytes() is .Some(bytes) { haven_files.size(bytes) } else { "--" }
                 right(c,label,kind-6.0,cy,66.0,13.0,400,MUTED)
             }
             if layout.kind > 0.0 { c.text(haven_files.kind_label(entry),kind+6.0,cy,108.0,13.0,400,MUTED) }
@@ -175,7 +175,8 @@ fn preview(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.C
         } else { item_icon(icons,c,item,mid-64.0,138.0,128.0) }
         let dy = if p.kind=="Text" { bottom-73.0 } else if p.kind=="Image" { 364.0f32 } else { 295.0f32 }
         center(c,item.name,mid,dy,width-24.0,15.0,600,TEXT)
-        let meta = if item.is_dir { "${p.count} items" } else { "${haven_files.kind_label(item)} · ${haven_files.size(item.size)}" }
+        let kind = if item.is_navigable() { "${p.count} items" } else { haven_files.kind_label(item) }
+        let meta = if item.bytes() is .Some(bytes) { "$kind · ${haven_files.size(bytes)}" } else { kind.clone() }
         center(c,meta,mid,dy+25.0,width-24.0,12.0,400,MUTED)
     }
     c.restore()
@@ -185,8 +186,10 @@ fn status(s:Workspace, v:Surface, c:hemlock.ink.Canvas, left:f32, bottom:f32) ne
     let t = s.tabs[s.active]
     let n = s.order.len()
     let amount = t.selected.count
+    let unknown = amount == 1 && (t.selected.cursor is .Some(row) && row.to_u64() < n &&
+        s.listing.entries[s.order[row.to_u64()].to_u64()].bytes().is_none())
     let title = if t.path.is_empty() { "Home" } else if amount > 0 {
-        "$amount of $n selected · ${haven_files.size(s.selection_bytes)}"
+        if unknown { "$amount of $n selected" } else { "$amount of $n selected · ${haven_files.size(s.selection_bytes)}" }
     } else if n == 1 { "1 item" } else { "$n items" }
     c.fill(left,bottom,v.width-left-7.0,1.0,0.0,RULE)
     let cy = bottom + 14.0

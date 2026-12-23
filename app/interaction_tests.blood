@@ -418,3 +418,104 @@ test "right enters the selected directory and left reveals that directory again"
         jobs.release()
     }
 }
+
+test "Show in Finder keeps the full clicked selection, current folder and explicit menu targets separate" {
+    provide { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
+        let jobs = haven_files.Jobs.at("/sample","")
+        let state = haven_files.AppState {
+            preview_visible:false, start_pins:["/pin"], sidebar_pins:["/favorite"]
+            history:[haven_files.Recent { path:"/recent.txt" }]
+        }
+        let d = Driver { s:restore(move state,"/sample",["/sample","/other"]) }
+        d.s.crumbs = breadcrumbs("/sample")
+        d.s.accept(0,haven_files.Listing { entries:[
+            haven_files.Entry { path:"/sample/A.app",name:"A.app",sort_key:"a",is_dir:true,is_package:true,ext:"app" }
+            haven_files.Entry { path:"/sample/B.txt",name:"B.txt",sort_key:"b" }
+        ] })
+        assert d.s.finder_selection() == ["/sample"]
+        assert shortcut(hemlock.native.Event { key:15,command:true,option:true },0,2) == .Reveal
+        d.cmd(jobs,0)
+        d.draw()
+        d.dispatch(jobs,hemlock.native.Event { kind:3, x:350.0, y:166.0, clicks:1 })
+        assert d.s.menu.contains(.Reveal)
+        assert d.s.menu_reveal == ["/sample/A.app","/sample/B.txt"]
+        d.key(jobs,53)
+        assert d.s.menu_reveal.is_empty()
+        d.s.adjacent = Column { ticket:42, listing:haven_files.Listing {
+            entries:[haven_files.Entry { path:"/sample/folder/child.txt" }]
+        } }
+        for (hit,path) in [(Action.Pin(0),"/pin"),(.Favorite(0),"/favorite"),(.Recent(0),"/recent.txt"),
+            (.Tab(1),"/other"),(.Place(6),"/Applications"),(.Path(0),"/"),(.Clear,"/sample"),
+            (.Column(42,0),"/sample/folder/child.txt")] {
+            d.s.context(hit)
+            assert d.s.menu.contains(.Reveal) && d.s.menu_reveal == [path.clone()]
+        }
+        d.s.context(.Column(43,0))
+        assert !d.s.menu.contains(.Reveal)
+        d.s.close_menu()
+        d.s.tabs[0].selected.clear()
+        d.s.tabs[0].tag = "Blue"
+        assert d.s.finder_selection().is_empty()
+        jobs.stop()
+        jobs.release()
+    }
+}
+
+test "Finder requests from a filtered selection and a context menu report missing items without opening them" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let jobs = haven_files.Jobs.at(root,"")
+        let d = Driver { s:restore(haven_files.AppState { preview_visible:false },root,[root.clone()]) }
+        let missing = haven_files.join(root,"missing.txt")
+        d.s.accept(0,haven_files.Listing { entries:[haven_files.Entry { path:missing.clone(),name:"missing.txt" }] })
+        scope {
+            let worker = fork { jobs.serve() }
+            d.key(jobs,125)
+            d.cmd(jobs,3)
+            d.type_text(jobs,"miss")
+            d.dispatch(jobs,hemlock.native.Event { kind:10,key:15,option:true,command:true })
+            d.reply(jobs)
+            assert d.s.field == .Filter && d.s.message.contains("Finder")
+            assert d.s.selected_paths() == [missing.clone()]
+            d.key(jobs,53)
+            d.draw()
+            d.dispatch(jobs,hemlock.native.Event { kind:3,x:350.0,y:140.0,clicks:1 })
+            assert d.s.menu_reveal == [missing.clone()]
+            d.s.tabs[0].selected.clear()
+            for i in 0..d.s.menu.len() {
+                if d.s.menu[i]==.Reveal { d.s.choose(jobs,i,hemlock.native.Window.empty()); break }
+            }
+            assert d.s.menu.is_empty() && d.s.menu_reveal.is_empty()
+            d.reply(jobs)
+            assert d.s.message.contains("Finder") && d.s.prefs.history.is_empty()
+            d.s.select(jobs,0,.Only)
+            d.s.action(jobs,.Reveal,hemlock.native.Window.empty(),false)
+            d.s.activate(jobs,.NewTab)
+            d.s.message = "Current status"
+            d.reply(jobs)
+            assert d.s.message == "Current status"
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+test "Show in Finder preserves the selection while refreshing or restoring a tab" {
+    let jobs = haven_files.Jobs.at("/sample","")
+    let s = restore(haven_files.AppState { preview_visible:false },"/sample",["/sample","/other"])
+    s.accept(0,haven_files.Listing { entries:[
+        haven_files.Entry { path:"/sample/B.txt",name:"B.txt" }
+    ] })
+    s.select(jobs,0,.Only)
+    s.refresh(jobs)
+    assert s.loading && s.order.is_empty() && s.finder_selection() == ["/sample/B.txt"]
+    s.activate(jobs,.Tab(1))
+    assert s.finder_selection() == ["/other"]
+    s.activate(jobs,.Tab(0))
+    assert s.finder_selection() == ["/sample/B.txt"]
+    jobs.stop()
+    jobs.release()
+}
