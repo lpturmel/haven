@@ -186,14 +186,7 @@ fn status(s:Workspace, v:Surface, c:hemlock.ink.Canvas, left:f32, bottom:f32) ne
     let n = s.order.len()
     let amount = t.selected.count
     let title = if t.path.is_empty() { "Home" } else if amount > 0 {
-        let bytes = 0u64
-        for i in 0..n {
-            if t.selected.has(i.to_u32()) {
-                let file = s.listing.entries[s.order[i].to_u64()]
-                if !file.is_dir { bytes += file.size }
-            }
-        }
-        "$amount of $n selected · ${haven_files.size(bytes)}"
+        "$amount of $n selected · ${haven_files.size(s.selection_bytes)}"
     } else if n == 1 { "1 item" } else { "$n items" }
     c.fill(left,bottom,v.width-left-7.0,1.0,0.0,RULE)
     let cy = bottom + 14.0

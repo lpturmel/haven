@@ -41,6 +41,10 @@ fn shortcut(e:hemlock.native.Event,active:u64,n:u64) -> Action {
 }
 
 fn Workspace.dismiss(mut s:Workspace,jobs:haven_files.Jobs) {
+    if s.field == .Bulk {
+        if s.bulk.commit != 0 { return }
+        s.bulk = BulkDialog {}
+    }
     if s.field == .Search { jobs.cancel_find(); s.matches.clear() }
     if s.field == .Tags { s.tag_edit=TagEdit {} }
     if s.field == .Filter {
@@ -58,6 +62,14 @@ fn Workspace.type_key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Eve
     let k = e.key
     s.dirty = true
     let count = s.choices()
+    if s.field == .Bulk {
+        if s.bulk.commit != 0 { return }
+        if k == 48 || k == 125 || k == 126 {
+            let backwards = k == 126 || (k == 48 && e.shift)
+            s.bulk_option(jobs, .Field((s.bulk.index + if backwards { 3u64 } else { 1u64 }) % 4))
+            return
+        }
+    }
     if k==53 { s.dismiss(jobs); return }
     if k==125 || k==126 {
         if count==0 { return }
@@ -71,10 +83,7 @@ fn Workspace.type_key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Eve
         return
     }
     if k==48 {
-        if s.field==.Bulk {
-            let next = (s.bulk_index+if e.shift { 2u64 } else { 1u64 })%3
-            s.bulk_option(next)
-        } else if s.field==.Path {
+        if s.field==.Path {
             if haven_files.tab_completion(s.editor.text,s.completions) is .Some(value) {
                 s.editor=hemlock.Editor.new(value)
                 s.edited(jobs)
@@ -120,6 +129,7 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
     if settings { return }
     if k==53 {
         s.tabs[s.active].selected.clear()
+        s.peek(jobs)
         s.typeahead=""
         s.dismiss(jobs)
         return
@@ -193,7 +203,12 @@ fn wheel(mut s:Workspace,v:Surface,scroll:u64,e:hemlock.native.Event,settings:bo
     if settings { s.settings_offset=std.num.clamp(s.settings_offset-dy,0.0f32,172.0f32) }
     else if s.field==.Tags {
         if scroll==5 { s.tag_edit.offset=std.num.clamp(s.tag_edit.offset-dy,0.0f32,std.num.max(0.0f32,s.prefs.tags.len().to_f32()*28.0-260.0)) }
-    } else if scroll==3 {
+    } else if s.field == .Bulk {
+        if scroll == 5 {
+            s.bulk.scroll = (s.bulk.scroll - dy).clamp(0.0, s.bulk.scroll_limit())
+        }
+    }
+    else if scroll==3 {
         let count=s.tabs.len().to_f32()
         let delta = if e.dx!=0.0 { e.dx.to_f32() } else { dy }
         let limit = std.num.min(0.0f32,s.strip_view-count*104.0+4.0)
@@ -295,7 +310,7 @@ fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_f
     if a==.Cancel { s.dismiss(jobs); return }
     if a is .TagColor(i) { s.tag_edit.color=i; s.dirty=true; return }
     if a is .ToggleTag(i) { s.toggle_tag(jobs,i); return }
-    if a is .BulkOption(i) { s.bulk_option(i); return }
+    if a is .BulkOption(control) { s.bulk_option(jobs, control); return }
     if a is .Pick(i) { if modal(s.field) && s.choices()==0 { s.confirm(jobs); s.dirty=true } else { s.choose(jobs,i,win) }; return }
     if !s.menu.is_empty() || modal(s.field) { s.drag=.Idle; s.dismiss(jobs); return }
     if e.kind==3 || e.control {

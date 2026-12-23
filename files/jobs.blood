@@ -1,7 +1,7 @@
 namespace haven_files
 
 pub enum Job {
-    RenameMany { id:u64, paths:Vec<str>, spec:BulkRename }
+    PreviewRename { id: u64, paths: Vec<str>, spec: BulkRename }
     ReadTags { id: u64, packed: Vec<u8> }
     Find { id: u64, root: str, query: str, show_hidden: bool, respect_gitignore: bool }
     Size { id: u64, path: str }
@@ -20,6 +20,7 @@ pub enum Job {
 }
 
 pub enum Reply {
+    Renames { id: u64, preview: RenamePreview }
     TagRows { id: u64, tags: Map<str, Vec<Tag>> }
     Found { id: u64, matches: Vec<FuzzyMatch> }
     Size { id: u64, path: str, bytes: u64 }
@@ -76,7 +77,7 @@ pub fn Jobs.submit(j: Jobs, move request: Job) {
     if request is .Changes { .. } {
         if j.watching.swap(true, .AcqRel) { return }
     }
-    if (request is .Size { .. }) || (request is .Find { .. }) || (request is .Tagged { .. }) {
+    if (request is .PreviewRename { .. }) || (request is .Size { .. }) || (request is .Find { .. }) || (request is .Tagged { .. }) {
         let _ = j.scans.send(move request)
     } else { let _ = j.pending.send(move request) }
 }
@@ -108,11 +109,13 @@ pub fn Jobs.release(move j: Jobs) {
 
 priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
     match move job {
-        .RenameMany { id, paths, spec } => {
+        .PreviewRename { id, paths, spec } => {
             let preview = rename_preview(paths, spec)
-            if !preview.error.is_empty() { return .Error(preview.error.clone()) }
-            let result = change(.Bulk { paths:move paths, names:move preview.names })
-            .Changed { id, result:move result }
+            if preview.error.is_empty() {
+                let targets: Vec<str> = []
+                preview.error = rename_targets(paths, preview.names, mut targets)
+            }
+            .Renames { id, preview: move preview }
         }
         .ReadTags { id, packed } => deferred_tags(id, packed, j.latest_tags)
         .Find { id, root, query, show_hidden, respect_gitignore } => {

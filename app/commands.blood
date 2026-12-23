@@ -3,6 +3,16 @@ namespace haven
 fn Workspace.restore_selection(mut s:Workspace,move paths:Vec<str>) {
     s.tabs[s.active].selected.clear()
     if paths.is_empty() { return }
+    if paths.len()==1 {
+        for i in 0..s.order.len() {
+            if s.listing.entries[s.order[i].to_u64()].path==paths[0] {
+                let count=s.count()
+                s.tabs[s.active].selected.select(count,i.to_u32(),.Only)
+                break
+            }
+        }
+        return
+    }
     let requested: Set<str> = Set.new()
     for path in paths { let _ = requested.insert(path.clone()) }
     let n = s.count()
@@ -50,7 +60,31 @@ fn Workspace.activate(mut s:Workspace,jobs:haven_files.Jobs,a:Action) {
     s.load(jobs)
 }
 
+// Compute the footer total on selection changes. Repainting, scrolling and
+// icon delivery must never traverse a large directory for a single row.
+fn Workspace.selected_bytes(s:Workspace) -> u64 {
+    let selected=s.tabs[s.active].selected
+    if selected.count==0 { return 0 }
+    if selected.count==1 && selected.cursor is .Some(row) && row<s.count() {
+        let entry=s.listing.entries[s.order[row.to_u64()].to_u64()]
+        return if entry.is_dir { 0 } else { entry.size }
+    }
+    let sum=0u64
+    for i in selected.span.first..std.num.min(s.count(),selected.span.end) {
+        if selected.toggles.contains(i) { continue }
+        let entry=s.listing.entries[s.order[i.to_u64()].to_u64()]
+        if !entry.is_dir { sum+=entry.size }
+    }
+    for i in selected.toggles.items_view() {
+        if i>=s.count() || selected.span.contains(i) { continue }
+        let entry=s.listing.entries[s.order[i.to_u64()].to_u64()]
+        if !entry.is_dir { sum+=entry.size }
+    }
+    sum
+}
+
 fn Workspace.peek(mut s:Workspace,jobs:haven_files.Jobs) {
+    s.selection_bytes = s.selected_bytes()
     s.preview_id += 1
     s.preview_offset = 0.0
     s.preview = haven_files.Preview {}
@@ -80,7 +114,12 @@ fn Workspace.select(mut s:Workspace,jobs:haven_files.Jobs,row:u32,mode:hemlock.S
 
 fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
     s.menu.clear()
-    if field==.Bulk { s.bulk=haven_files.BulkRename { template:"File ###" }; s.bulk_index=0 }
+    if field == .Bulk {
+        let paths = s.selected_paths()
+        if paths.is_empty() { return }
+        s.bulk = BulkDialog { paths: move paths }
+        s.preview_bulk(jobs)
+    }
     s.highlighted = 0
     s.completions.clear()
     let t = s.tabs[s.active]
@@ -92,7 +131,6 @@ fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
             if paths.len()!=1 { return }
             haven_files.basename(paths[0])
         }
-        .Bulk => s.bulk.template.clone()
         .Editor => s.prefs.editor_command.clone()
         .Terminal => s.prefs.terminal_app.clone()
         .Tags => {
@@ -141,7 +179,7 @@ fn Workspace.edited(mut s:Workspace,jobs:haven_files.Jobs) {
             s.completion_id += 1
             jobs.submit(.Complete { id:s.completion_id,input:move value,cwd:s.tabs[s.active].path.clone(),show_hidden:s.prefs.show_hidden })
         }
-        .Bulk => s.store_bulk()
+        .Bulk => s.edited_bulk(jobs)
         .Terminal => { s.prefs.terminal_app = move value; s.changed = true }
         .Editor => { s.prefs.editor_command = move value; s.changed = true }
         _ => {}
@@ -174,6 +212,7 @@ fn flip(mut items:Vec<str>,path:str) {
 }
 
 fn Workspace.confirm(mut s:Workspace,jobs:haven_files.Jobs) {
+    if s.field == .Bulk { s.apply_bulk(jobs); return }
     let value = s.editor.text.clone()
     let field = s.field
     s.field = .None
@@ -190,15 +229,6 @@ fn Workspace.confirm(mut s:Workspace,jobs:haven_files.Jobs) {
                 if !reason.is_empty() { s.field=.Rename; s.message=move reason; return }
                 if haven_files.basename(paths[0])!=value { s.change(jobs,.Rename { path:paths[0].clone(),name:move value }) }
             }
-        }
-        .Bulk => {
-            let paths = s.selected_paths()
-            if paths.is_empty() { return }
-            s.command_id += 1
-            s.command_dir = s.tabs[s.active].path.clone()
-            s.rename_listing = 0
-            s.store_bulk()
-            jobs.submit(.RenameMany { id:s.command_id,paths:move paths,spec:s.bulk.clone() })
         }
         .Tags => {
             s.field = .Tags
@@ -300,6 +330,7 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             s.preference()
             s.project()
             s.restore_selection(move paths)
+            s.peek(jobs)
         }
         .Sort => s.menu = [.Order(0),.Order(1),.Order(2),.Order(3),.Order(4),.FoldersFirst,.Sizes]
         .NewFolder => { if !dir.is_empty() { s.change(jobs,.NewFolder(dir.clone())) } }
@@ -377,30 +408,4 @@ fn Workspace.type_select(mut s:Workspace,jobs:haven_files.Jobs,text:str) {
             return
         }
     }
-}
-
-fn Workspace.store_bulk(mut s:Workspace) {
-    match s.bulk_index {
-        1 => s.bulk.find=s.editor.text.clone()
-        2 => s.bulk.replace=s.editor.text.clone()
-        _ => s.bulk.template=s.editor.text.clone()
-    }
-}
-
-fn Workspace.bulk_option(mut s:Workspace,index:u64) {
-    s.store_bulk()
-    if index<3 {
-        s.bulk_index=index
-        s.editor=match index {
-            1 => hemlock.Editor.new(s.bulk.find)
-            2 => hemlock.Editor.new(s.bulk.replace)
-            _ => hemlock.Editor.new(s.bulk.template)
-        }
-        s.editor.all()
-    } else if index==3 { s.bulk.regex = !s.bulk.regex }
-    else if index==4 { s.bulk.keep_extension = !s.bulk.keep_extension }
-    else {
-        s.bulk.case=match s.bulk.case { .Keep => .Lower, .Lower => .Upper, .Upper => .Keep }
-    }
-    s.dirty=true
 }

@@ -150,35 +150,3 @@ test "palette filtering and keyboard scrolling keep the chosen item visible" {
     assert list_offset(40,20,10)==11
     assert list_offset(3,0,10)==0
 }
-
-fn bulk_dialog(s:Workspace,mut v:Surface,c:hemlock.ink.Canvas) needs { hemlock.ink.Graphics } {
-    let x=(v.width-480.0)*0.5
-    let y=(v.height-306.0)*0.5
-    c.fill(0.0,0.0,v.width,v.height,0.0,0x00000073)
-    v.hit(.Idle,0.0,0.0,v.width,v.height)
-    c.panel(x,y,480.0,306.0,10.0,0x2a2a30ff,ACTIVE)
-    c.text("Rename ${s.tabs[s.active].selected.count} items",x+20.0,y+28.0,440.0,16.0,600,TEXT)
-    for i in 0..3 {
-        let ty=y+67.0+i.to_f32()*40.0
-        let title=["Template","Find","Replace"][i]
-        c.text(title,x+20.0,ty,100.0,13.0,400,MUTED)
-        let on=s.bulk_index==i
-        c.panel(x+123.0,ty-15.0,337.0,30.0,6.0,FIELD,if on { BLUE } else { ACTIVE })
-        v.hit(.BulkOption(i),x+123.0,ty-15.0,337.0,30.0)
-        if on { field_text(s,c,x+132.0,ty,318.0) }
-        else if i==0 { c.text(s.bulk.template,x+132.0,ty,318.0,13.0,400,TEXT) }
-        else if i==1 { c.text(s.bulk.find,x+132.0,ty,318.0,13.0,400,TEXT) }
-        else { c.text(s.bulk.replace,x+132.0,ty,318.0,13.0,400,TEXT) }
-    }
-    let change=match s.bulk.case { .Keep => "Keep case", .Lower => "lowercase", .Upper => "UPPERCASE" }
-    let labels=["Regular expression","Keep extension",move change]
-    for i in 0..3 {
-        let left=x+20.0+i.to_f32()*149.0
-        let on=if i==0 { s.bulk.regex } else if i==1 { s.bulk.keep_extension } else { s.bulk.case!=.Keep }
-        v.button(c,.BulkOption(i+3),left,y+179.0,142.0,28.0,6.0,if on { SEL } else { FIELD })
-        center(c,labels[i],left+71.0,y+193.0,138.0,12.0,400,if on { BLUE } else { MUTED })
-    }
-    c.text("Use {name} for the edited stem and ### for a padded number.",x+20.0,y+231.0,440.0,12.0,400,MUTED)
-    v.button(c,.Pick(0),x+361.0,y+257.0,99.0,30.0,6.0,0x0a84ffff)
-    center(c,"Rename",x+411.0,y+272.0,90.0,13.0,500,TEXT)
-}

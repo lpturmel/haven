@@ -80,7 +80,7 @@ enum Action {
     FoldersFirst
     PinStart
     Pick(u64)
-    BulkOption(u64)
+    BulkOption(BulkControl)
     Info
     OpenTab
 }
@@ -130,6 +130,7 @@ struct Workspace {
     crumbs: Vec<str> = []
     listing: haven_files.Listing = haven_files.Listing {}
     order: Vec<u32> = []
+    selection_bytes: u64 = 0
     request: u64 = 0
     loading: bool = false
     dirty: bool = true
@@ -157,8 +158,8 @@ struct Workspace {
     completion_id: u64 = 0
     typed_at:u64 = 0
     typeahead:str = ""
-    bulk_index:u64 = 0
-    bulk: haven_files.BulkRename = haven_files.BulkRename {}
+    bulk_id: u64 = 0
+    bulk: BulkDialog = BulkDialog {}
     undo: Vec<haven_files.Undo> = []
     pending: Vec<str> = []
     rename_command: u64 = 0
@@ -309,6 +310,7 @@ fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.preview = haven_files.Preview {}
     s.prepare_columns()
     s.order.clear()
+    s.selection_bytes = 0
     s.sizes = Map.new()
     s.listing = haven_files.Listing {}
     s.loading = !path.is_empty()
@@ -342,8 +344,8 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
     s.listing = move listing
     s.loading = false
     s.project()
-    s.restore_selection(s.pending.clone())
-    s.pending.clear()
+    let pending=std.mem.replace(mut s.pending, [])
+    s.restore_selection(move pending)
     if id != 0 && s.select_first == id && !s.order.is_empty() {
         let count = s.count()
         s.tabs[s.active].selected.select(count, 0, .Only)
@@ -355,6 +357,10 @@ fn Workspace.selected_paths(s: Workspace) -> Vec<str> {
     let result: Vec<str> = []
     let select = s.tabs[s.active].selected
     if select.count == 0 { return result }
+    if select.count == 1 && select.cursor is .Some(i) && i < s.count() {
+        result.push(s.listing.entries[s.order[i.to_u64()].to_u64()].path.clone())
+        return move result
+    }
     for i in 0..s.order.len() {
         if select.has(i.to_u32()) {
             result.push(s.listing.entries[s.order[i].to_u64()].path.clone())

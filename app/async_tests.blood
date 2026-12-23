@@ -191,3 +191,22 @@ test "native function key text does not swallow rename and go back" {
         assert s.tabs[0].path=="/sample"
     }
 }
+
+test "selection byte totals follow ranges, holes, added rows and sort order" {
+    let s=restore(haven_files.AppState {},"/sample",["/sample"])
+    s.accept(0,haven_files.Listing { entries:[
+        haven_files.Entry { name:"d", is_dir:true,size:4096,sort_key:"d" }
+        haven_files.Entry { name:"a",size:4,sort_key:"a" }
+        haven_files.Entry { name:"b",size:8,sort_key:"b" }
+        haven_files.Entry { name:"c",size:16,sort_key:"c" }
+    ] })
+    s.tabs[0].selected.select(4,0,.Only)
+    assert s.selected_bytes()==0
+    s.tabs[0].selected.select(4,2,.Extend)
+    assert s.selected_bytes()==12
+    s.tabs[0].selected.select(4,1,.Toggle)
+    s.tabs[0].selected.select(4,3,.Toggle)
+    assert s.selected_bytes()==24
+    s.tabs[0].selected.all(4)
+    assert s.selected_bytes()==28
+}

@@ -200,30 +200,38 @@ priv fn restore_staged(paths: [str], staged: [str], targets: [str], done: u64) -
     ok
 }
 
-/// Two phases allow case-only changes and cycles (a → b, b → a).
-priv fn rename_many(paths: [str], names: [str]) -> Change needs { std.os.Libc, Darwin } {
-    if paths.len() != names.len() { return Change { error: "Missing new names" } }
+// Run identical identity and collision checks before preview and again just
+// before staging. Selected targets are legal, including swaps and cycles.
+fn rename_targets(paths: [str], names: [str], mut targets: Vec<str>) -> str needs { std.os.Libc } {
+    if paths.len() != names.len() { return "Missing new names" }
     let sources: Set<str> = Set.new()
-    let targets: Vec<str> = []
     let seen: Set<str> = Set.new()
     for i in 0..paths.len() {
         let reason = validate_name(names[i])
-        if !reason.is_empty() { return Change { error: move reason } }
+        if !reason.is_empty() { return move reason }
         if !valid_source(paths[i]) || !sources.insert(paths[i].clone()) || !exists(paths[i]) {
-            return Change { error: "Invalid source" }
+            return "Invalid source"
         }
         let target = join(parent(paths[i]), names[i])
-        if !seen.insert(target.clone()) { return Change { error: "Duplicate new name" } }
+        if !seen.insert(target.clone()) { return "Duplicate new name" }
         targets.push(move target)
     }
     for i in 0..paths.len() {
         if sources.contains(targets[i]) { continue }
         let other = std.os.lstat(targets[i]) ?? { continue }
-        let st = std.os.lstat(paths[i]) ?? { return Change { error: "Missing source" } }
+        let st = std.os.lstat(paths[i]) ?? { return "Missing source" }
         if std.sys.stat_ino(other) != std.sys.stat_ino(st) || std.sys.stat_dev(other) != std.sys.stat_dev(st) {
-            return Change { error: "“${names[i]}” already exists" }
+            return "“${names[i]}” already exists"
         }
     }
+    ""
+}
+
+/// Two phases allow case-only changes and cycles (a → b, b → a).
+priv fn rename_many(paths: [str], names: [str]) -> Change needs { std.os.Libc, Darwin } {
+    let targets: Vec<str> = []
+    let error = rename_targets(paths, names, mut targets)
+    if !error.is_empty() { return Change { error: move error } }
     let staged: Vec<str> = []
     let batch = now()
     for i in 0..paths.len() {

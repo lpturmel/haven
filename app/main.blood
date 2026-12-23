@@ -26,7 +26,19 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
                 if !select.is_empty() { s.pending.push(move select) }
             }
         }
+        .Renames { id, preview } => s.receive_bulk(jobs, id, move preview)
         .Changed { id,result } => {
+            if s.field == .Bulk && s.bulk.commit == id {
+                s.bulk.commit = 0
+                if !result.error.is_empty() {
+                    s.bulk.preview.error = result.error.clone()
+                    s.dirty = true
+                    return
+                }
+                let count = s.bulk.paths.len()
+                s.dismiss(jobs)
+                s.message = "Renamed $count items"
+            }
             if !result.undo.is_empty() { s.undo.push(move result.undo) }
             if !result.error.is_empty() { s.message = result.error.clone() }
             if id==s.command_id && s.command_dir==s.tabs[s.active].path {
