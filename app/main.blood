@@ -56,12 +56,11 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
         .Size { id,path,bytes } => { if id==s.request { s.sizes.insert(move path,bytes) } }
         .Found { id,matches } => { if id==s.completion_id { s.matches=move matches } }
         .Listed { id, listing } => {
-            if id == s.preview_id + 1000000000 { s.adjacent = move listing }
-            else if id==s.request {
+            if id==s.request {
                 s.accept(id,move listing)
                 s.peek(jobs)
                 if id!=0 && id==s.rename_listing { s.rename_listing=0; s.edit(jobs,.Rename) }
-            }
+            } else { s.column_reply(id,move listing) }
         }
         .TagRows { id,tags } => { if id==s.request { haven_files.apply_tag_rows(mut s.listing,move tags) } }
         .Volumes(items) => {
@@ -137,6 +136,7 @@ fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlo
         if s.dirty {
             s.dirty = false
             render_window(mut s,mut view,mut window,icons,false)
+            s.fetch_columns(jobs)
             if settings.id!=0 { render_window(mut s,mut prefs_view,mut settings,icons,true) }
         }
         let now = haven_files.now()

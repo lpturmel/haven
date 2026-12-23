@@ -25,7 +25,7 @@ enum Action {
     Refresh
     Start
     File(u32)
-    Column(u32)
+    Column(u64, u32)
     Path(u64)
     Favorite(u64)
     Place(u64)
@@ -86,6 +86,7 @@ enum Action {
 }
 
 struct Tab {
+    column_root: str = ""
     path: str = ""
     past: Vec<str> = []
     future: Vec<str> = []
@@ -173,7 +174,13 @@ struct Workspace {
     cut: bool = false
     preview: haven_files.Preview = haven_files.Preview {}
     preview_id: u64 = 0
-    adjacent: haven_files.Listing = haven_files.Listing {}
+    adjacent: Column = Column {}
+    columns: Vec<Column> = []
+    column_x: f32 = 0.0
+    column_limit: f32 = 0.0
+    follow_columns: bool = true
+    last_column: u64 = 1000000000
+    select_first: u64 = 0
     preview_path: str = ""
 }
 
@@ -217,7 +224,7 @@ fn Workspace.reset_ui(mut s: Workspace) {
     s.pending.clear()
     s.tag_edit=TagEdit {}
     s.matches.clear()
-    s.adjacent = haven_files.Listing {}
+    s.adjacent = Column {}
     s.field = .None
     s.menu.clear()
     s.completions.clear()
@@ -231,6 +238,7 @@ fn Workspace.reset_ui(mut s: Workspace) {
 
 fn Workspace.location(mut s: Workspace, dest: str, remember: bool) {
     let old = s.tabs[s.active].path.clone()
+    s.save_parent(old, dest)
     if remember && old != dest {
         s.tabs[s.active].past.push(move old)
         s.tabs[s.active].future.clear()
@@ -296,6 +304,10 @@ fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.request += 1
     let path = s.tabs[s.active].path.clone()
     s.crumbs = breadcrumbs(path)
+    s.preview_id += 1
+    s.adjacent = Column {}
+    s.preview = haven_files.Preview {}
+    s.prepare_columns()
     s.order.clear()
     s.sizes = Map.new()
     s.listing = haven_files.Listing {}
@@ -324,6 +336,7 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
         let dir = haven_files.parent(listing.reveal_file)
         s.location(dir,false)
         s.crumbs = breadcrumbs(dir)
+        s.prepare_columns()
         s.pending.push(listing.reveal_file.clone())
     }
     s.listing = move listing
@@ -331,7 +344,11 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
     s.project()
     s.restore_selection(s.pending.clone())
     s.pending.clear()
-    if revealing { s.reveal_row() }
+    if id != 0 && s.select_first == id && !s.order.is_empty() {
+        let count = s.count()
+        s.tabs[s.active].selected.select(count, 0, .Only)
+    }
+    if revealing || s.tabs[s.active].view == 3 { s.reveal_row() }
 }
 
 fn Workspace.selected_paths(s: Workspace) -> Vec<str> {

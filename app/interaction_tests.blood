@@ -303,3 +303,118 @@ test "file drops deduplicate pins and copy into the rendered folder row" {
         exercise(.Drops)
     }
 }
+
+test "clicking a peek row reveals it in its own folder and stale rows cannot navigate" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let child = haven_files.join(root, "A")
+        std.os.mkdir_all(child) ?? { assert false }
+        let note = haven_files.join(child, "letter.txt")
+        std.sys.write_text(note, "letter") ?? { assert false }
+        std.sys.write_text(haven_files.join(root, "sibling.txt"), "sibling") ?? { assert false }
+        let jobs = haven_files.Jobs.at(root, haven_files.join(root, "state.json"))
+        let prefs = haven_files.AppState { preview_visible: false, default_view: "Columns" }
+        let d = Driver { s: restore(move prefs, root, [root.clone()]) }
+        d.s.sidebar = false
+        scope {
+            let worker = fork { jobs.serve() }
+            d.s.load(jobs)
+            d.reloaded(jobs)
+            d.key(jobs, 124)
+            d.reply(jobs)
+            assert d.s.tabs[0].selected.has(0) && d.s.adjacent.path == child
+            let ticket = d.s.adjacent.ticket
+            d.draw()
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 260.0, y: 111.0 })
+            d.reloaded(jobs)
+            d.reply(jobs)
+            assert d.s.tabs[0].path == child && d.s.selected_paths()[0] == note
+            assert d.s.columns.len() == 1 && d.s.columns[0].path == root
+            assert d.s.columns[0].listing.entries.len() == 2
+            assert d.s.preview.kind == "Text"
+            let current = d.s.request
+            d.s.column_reply(ticket, haven_files.Listing { error: "obsolete" })
+            d.s.column_click(jobs, ticket, 0)
+            d.key(jobs, 124)
+            assert d.s.request == current && d.s.adjacent.listing.error.is_empty()
+            d.draw()
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 25.0, y: 135.0 })
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == root && d.s.tabs[0].selected.has(1)
+            assert d.s.columns.is_empty()
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+test "horizontal column scrolling evicts old snapshots and the wheel targets only its own parent" {
+    provide { haven_files.Darwin, hemlock.ink.Graphics } {
+        let prefs = haven_files.AppState { default_view: "Columns" }
+        let d = Driver { s: restore(move prefs, "/", ["/a/b/c/d/e/f/g"]) }
+        d.s.sidebar = false
+        d.s.crumbs = breadcrumbs(d.s.tabs[0].path)
+        d.s.tabs[0].column_root = "/"
+        d.s.prepare_columns()
+        assert d.s.columns.len() == 7
+        for i in 0..d.s.columns.len() {
+            d.s.columns[i].ticket = i + 100
+            for j in 0..40 {
+                d.s.columns[i].listing.entries.push(haven_files.Entry { name: "file-$j" })
+                d.s.columns[i].order.push(j.to_u32())
+            }
+        }
+        d.draw()
+        assert d.s.column_x > 0.0
+        assert d.s.columns[0].listing.entries.is_empty() && d.s.columns[0].ticket == 0
+        assert d.s.columns[6].listing.entries.len() == 40
+        let scroll = d.v.tree.route(480.0, 115.0).scroll
+        assert scroll == 16
+        wheel(mut d.s, d.v, scroll, hemlock.native.Event { dy: -72.0 }, false)
+        assert d.s.columns[6].offset == 72.0 && d.s.tabs[0].offset == 0.0
+        wheel(mut d.s, d.v, scroll, hemlock.native.Event { dx: 4000.0 }, false)
+        d.draw()
+        assert d.s.column_x == 0.0 && d.s.columns[0].visible && !d.s.columns[6].visible
+        assert d.s.columns[6].listing.entries.is_empty()
+        d.s.column_reply(106, haven_files.Listing { error: "stale" })
+        assert d.s.columns[6].listing.error.is_empty()
+    }
+}
+
+test "right enters the selected directory and left reveals that directory again" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let child = haven_files.join(root, "A")
+        std.os.mkdir_all(child) ?? { assert false }
+        std.sys.write_text(haven_files.join(child, "first.txt"), "file") ?? { assert false }
+        let jobs = haven_files.Jobs.at(root, haven_files.join(root, "state.json"))
+        let prefs = haven_files.AppState { preview_visible: false, default_view: "Columns" }
+        let d = Driver { s: restore(move prefs, root, [root.clone()]) }
+        scope {
+            let worker = fork { jobs.serve() }
+            d.s.load(jobs)
+            d.reloaded(jobs)
+            d.key(jobs, 124)
+            d.reply(jobs)
+            d.key(jobs, 124)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == child && d.s.tabs[0].selected.has(0)
+            let ancestor = d.s.columns[0].ticket
+            d.reply(jobs)
+            d.key(jobs, 123)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == root && d.s.tabs[0].selected.has(0)
+            assert d.s.columns.is_empty() && d.s.adjacent.ticket != ancestor
+            d.s.column_reply(ancestor, haven_files.Listing { error: "late error" })
+            assert d.s.adjacent.listing.error.is_empty()
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}

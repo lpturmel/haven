@@ -1,0 +1,215 @@
+namespace haven
+
+// Each visible ancestor and the single trailing peek owns a unique request.
+// Offscreen columns retain only their path and scroll position.
+struct Column {
+    path: str = ""
+    ticket: u64 = 0
+    offset: f32 = 0.0
+    visible: bool = false
+    order: Vec<u32> = []
+    listing: haven_files.Listing = haven_files.Listing {}
+}
+
+fn Workspace.column_ticket(mut s: Workspace) -> u64 {
+    s.last_column += 1
+    s.last_column
+}
+
+fn Workspace.save_parent(mut s: Workspace, path: str, dest: str) {
+    if s.loading || path.is_empty() || path == dest || !s.tabs[s.active].tag.is_empty() { return }
+    if path != "/" && !dest.starts_with("$path/") { return }
+    if s.tabs[s.active].view != 3 || s.listing.entries.is_empty() { return }
+    let ticket = s.column_ticket()
+    let listing = std.mem.replace(mut s.listing, haven_files.Listing {})
+    // Move both buffers when the projection includes every entry. A filtered
+    // parent needs a fresh projection, still sharing the original metadata.
+    let order = if s.order.len() == listing.entries.len() { std.mem.replace(mut s.order, []) }
+        else { haven_files.project(listing.entries, s.tabs[s.active].sort, "") }
+    s.columns.push(Column {
+        path: path.clone(), ticket, listing: move listing, order: move order, offset: s.tabs[s.active].offset
+    })
+}
+
+fn Workspace.prepare_columns(mut s: Workspace) {
+    s.follow_columns = true
+    s.column_x = 0.0
+    let root = s.tabs[s.active].column_root.clone()
+    let here = s.tabs[s.active].path.clone()
+    if root.is_empty() || (root != "/" && here != root && !here.starts_with("$root/")) {
+        s.tabs[s.active].column_root = here.clone()
+        s.columns.clear()
+        return
+    }
+    if s.tabs[s.active].view != 3 || !s.tabs[s.active].tag.is_empty() {
+        s.columns.clear()
+        return
+    }
+    let chain: Vec<Column> = []
+    let started = false
+    for path in s.crumbs {
+        if path == here { break }
+        if path == root { started = true }
+        if !started { continue }
+        let item = Column { path: path.clone() }
+        for i in 0..s.columns.len() {
+            if s.columns[i].path == path {
+                item = s.columns.remove(i) ?? Column { path: path.clone() }
+                break
+            }
+        }
+        chain.push(move item)
+    }
+    s.columns = move chain
+}
+
+fn Workspace.fetch_columns(mut s: Workspace, jobs: haven_files.Jobs) {
+    for i in 0..s.columns.len() {
+        if !s.columns[i].visible || s.columns[i].ticket != 0 { continue }
+        let id = s.column_ticket()
+        s.columns[i].ticket = id
+        jobs.submit(.List { id, path: s.columns[i].path.clone(), show_hidden: s.prefs.show_hidden })
+    }
+}
+
+fn Workspace.column_reply(mut s: Workspace, ticket: u64, move listing: haven_files.Listing) {
+    if ticket == 0 || s.tabs[s.active].view != 3 { return }
+    let sort = s.tabs[s.active].sort
+    if !listing.reveal_file.is_empty() {
+        listing = haven_files.Listing { error: "Folder no longer available" }
+    }
+    if s.adjacent.ticket == ticket {
+        s.adjacent.order = haven_files.project(listing.entries, sort, "")
+        s.adjacent.listing = move listing
+        return
+    }
+    for parent in mut s.columns {
+        if parent.ticket == ticket {
+            parent.order = haven_files.project(listing.entries, sort, "")
+            parent.listing = move listing
+            return
+        }
+    }
+}
+
+fn Workspace.column_target(s: Workspace, ticket: u64, row: u32) -> str {
+    if s.tabs[s.active].view != 3 || ticket == 0 { return "" }
+    let index = row.to_u64()
+    if s.adjacent.ticket == ticket && index < s.adjacent.listing.entries.len() {
+        let item = s.adjacent.listing.entries[index]
+        if item.is_navigable() { return item.path.clone() }
+        return s.adjacent.path.clone()
+    }
+    for parent in s.columns {
+        if parent.ticket == ticket && index < parent.listing.entries.len() {
+            let item = parent.listing.entries[index]
+            if item.is_navigable() { return item.path.clone() }
+            return parent.path.clone()
+        }
+    }
+    ""
+}
+
+fn Workspace.column_click(mut s: Workspace, jobs: haven_files.Jobs, ticket: u64, row: u32) {
+    if s.tabs[s.active].view != 3 || ticket == 0 { return }
+    let index = row.to_u64()
+    let dir = ""
+    let focus = ""
+    if s.adjacent.ticket == ticket && index < s.adjacent.listing.entries.len() {
+        dir = s.adjacent.path.clone()
+        focus = s.adjacent.listing.entries[index].path.clone()
+    } else {
+        for parent in s.columns {
+            if parent.ticket == ticket && index < parent.listing.entries.len() {
+                let item = parent.listing.entries[index]
+                if item.is_navigable() { dir = item.path.clone() }
+                else { dir = parent.path.clone(); focus = item.path.clone() }
+                break
+            }
+        }
+    }
+    if dir.is_empty() { return }
+    s.go(jobs, dir)
+    if !focus.is_empty() { s.pending.push(move focus) }
+}
+
+fn Workspace.column_right(mut s: Workspace, jobs: haven_files.Jobs) {
+    let .Some(row) = s.tabs[s.active].selected.cursor else {
+        if s.count() > 0 { s.select(jobs, 0, .Only); s.reveal_row() }
+        return
+    }
+    if row >= s.count() { return }
+    let item = s.listing.entries[s.order[row.to_u64()].to_u64()]
+    if !item.is_navigable() { return }
+    let path = item.path.clone()
+    s.go(jobs, path)
+    s.select_first = s.request
+}
+
+fn static_column(col: Column, highlight: str, scroll: u64, mut v: Surface, c: hemlock.ink.Canvas,
+    icons: hemlock.ink.Cache, left: f32, bottom: f32) needs { hemlock.ink.Graphics } {
+    let height = bottom - 91.0
+    v.scroll(scroll, left, 91.0, 230.0, height)
+    c.fill(left+229.0, 91.0, 1.0, height, 0.0, RULE)
+    if !col.listing.error.is_empty() {
+        empty(c, left+115.0, (bottom+91.0)*0.5, 230.0, "triangle-alert", col.listing.error)
+        return
+    }
+    let span = hemlock.visible_rows(col.order.len().to_u32(), col.offset-8.0, height, 24.0, 0)
+    for i in span.first.to_u64()..span.end.to_u64() {
+        let index = col.order[i]
+        let item = col.listing.entries[index.to_u64()]
+        let y = 99.0 + i.to_f32()*24.0 - col.offset
+        v.button(c, .Column(col.ticket, index), left+6.0, y, 218.0, 24.0, 6.0,
+            if item.path == highlight { ACTIVE } else { 0 })
+        item_icon(icons, c, item, left+14.0, y+4.0, 16.0)
+        c.text(item.name, left+38.0, y+12.0, if item.is_navigable() { 157.0 } else { 177.0 }, 13.0, 400, TEXT)
+        if item.is_navigable() { glyph(c, "chevron-right", left+203.0, y+12.0, 12, FAINT) }
+    }
+}
+
+fn columns(mut s: Workspace, mut v: Surface, c: hemlock.ink.Canvas, icons: hemlock.ink.Cache,
+    left: f32, width: f32, bottom: f32) needs { hemlock.ink.Graphics, haven_files.Darwin } {
+    let n = s.columns.len()
+    let height = bottom - 91.0
+    let peek = !s.adjacent.path.is_empty()
+    let tail = if peek { 230.0f32 } else if s.tabs[s.active].selected.count > 0 { 320.0f32 } else { 0.0f32 }
+    let used = (n + 1).to_f32()*230.0
+    s.column_limit = std.num.max(0.0f32, used+tail-width)
+    if s.follow_columns { s.column_x = s.column_limit; s.follow_columns = false }
+    s.column_x = std.num.min(s.column_x, s.column_limit)
+    let origin = left - s.column_x
+    c.clip(left, 91.0, width, height)
+    v.tree.push_clip(hemlock.Rect.xywh(left, 91.0, width, height))
+    for i in 0..n {
+        let x = origin + i.to_f32()*230.0
+        if x+230.0 <= left || x >= left+width {
+            s.columns[i].visible = false
+            s.columns[i].ticket = 0
+            s.columns[i].listing = haven_files.Listing {}
+            s.columns[i].order = []
+            continue
+        }
+        s.columns[i].visible = true
+        if !s.columns[i].order.is_empty() {
+            let limit = std.num.max(0.0f32, s.columns[i].order.len().to_f32()*24.0+16.0-height)
+            s.columns[i].offset = std.num.min(s.columns[i].offset, limit)
+        }
+        let child = if i+1 < n { s.columns[i+1].path.clone() } else { s.tabs[s.active].path.clone() }
+        static_column(s.columns[i], child, 10+i, mut v, c, icons, x, bottom)
+    }
+    let current = origin + used - 230.0
+    if current < left+width && current+230.0 > left {
+        files_list(s, mut v, c, icons, current, 230.0, bottom, true)
+        if !s.listing.error.is_empty() {
+            empty(c, current+115.0, (bottom+91.0)*0.5, 230.0, "triangle-alert", s.listing.error)
+        }
+    }
+    let trailing = current+230.0
+    if trailing < left+width {
+        if peek { static_column(s.adjacent, "", 4, mut v, c, icons, trailing, bottom) }
+        else if tail > 0.0 { preview(s, mut v, c, icons, trailing, std.num.max(tail, left+width-trailing), bottom) }
+    }
+    v.tree.pop_clip()
+    c.restore()
+}

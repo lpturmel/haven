@@ -162,9 +162,10 @@ fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Ca
     v.hit(.Clear,left,91.0,width,bottom-91.0)
     v.scroll(1,left,91.0,width,bottom-91.0)
     if home { start_page(s,mut v,c,icons,left+28.0,bottom) }
+    else if mode == 3 { columns(mut s,mut v,c,icons,left,width,bottom) }
     else {
         if mode == 2 { grid(s,mut v,c,icons,left,room,bottom) }
-        else { files_list(s,mut v,c,icons,left,room,bottom,mode==3) }
+        else { files_list(s,mut v,c,icons,left,room,bottom,false) }
         if plan.placeholder != 0 {
             let why = match plan.placeholder {
                 4 => s.listing.error.clone()
@@ -178,7 +179,7 @@ fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Ca
             c.fill(rule+2.0,91.0,1.0,bottom-91.0,0.0,RULE)
             v.hit(.SplitPreview,rule,91.0,5.0,bottom-91.0)
             preview(s,mut v,c,icons,rule+5.0,pw,bottom)
-        } else if mode==3 { preview(s,mut v,c,icons,left+room,width-room,bottom) }
+        }
     }
     status(s,v,c,left,bottom)
     overlays(s,mut v,c,left)

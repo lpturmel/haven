@@ -45,6 +45,7 @@ fn Workspace.activate(mut s:Workspace,jobs:haven_files.Jobs,a:Action) {
         }
         _ => { return }
     }
+    s.columns.clear()
     s.pending = s.tabs[s.active].selection.clone()
     s.load(jobs)
 }
@@ -53,14 +54,18 @@ fn Workspace.peek(mut s:Workspace,jobs:haven_files.Jobs) {
     s.preview_id += 1
     s.preview_offset = 0.0
     s.preview = haven_files.Preview {}
-    s.adjacent = haven_files.Listing {}
+    s.adjacent = Column {}
+    s.follow_columns = true
     let t = s.tabs[s.active]
     if t.selected.count != 1 || (!s.prefs.preview_visible && t.view!=3) { return }
     let .Some(cursor) = t.selected.cursor else { return }
     if cursor >= s.count() { return }
     let entry = s.listing.entries[s.order[cursor.to_u64()].to_u64()]
     if t.view == 3 && entry.is_navigable() {
-        jobs.submit(.List { id:s.preview_id+1000000000,path:entry.path.clone(),show_hidden:s.prefs.show_hidden })
+        let path = entry.path.clone()
+        let id = s.column_ticket()
+        s.adjacent = Column { path: path.clone(), ticket: id }
+        jobs.submit(.List { id, path:move path, show_hidden:s.prefs.show_hidden })
     } else {
         jobs.submit(.Preview { id:s.preview_id,path:entry.path.clone() })
     }
@@ -240,6 +245,7 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
         .Tag(i) => {
             let tag = s.prefs.tags[i].name.clone()
             s.location(s.home.clone(),true)
+            s.columns.clear()
             s.tabs[at].tag = tag.clone()
             s.request += 1
             s.order.clear()
@@ -247,17 +253,13 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             jobs.submit(.Tagged { id:s.request,name:move tag })
         }
         .Recent(i) => jobs.submit(.Open { path:s.prefs.history[i].path.clone(), mode:"File",app:"" })
-        .Column(i) => {
-            if i.to_u64()>=s.adjacent.entries.len() { return }
-            let path = s.adjacent.entries[i.to_u64()].path.clone()
-            if s.adjacent.entries[i.to_u64()].is_navigable() { s.go(jobs,path) }
-            else { jobs.submit(.Open { path:move path,mode:"File",app:"" }) }
-        }
+        .Column(ticket,row) => s.column_click(jobs,ticket,row)
         .Parent => { if !dir.is_empty() && dir!="/" { s.go(jobs,haven_files.parent(dir)); s.pending.push(dir.clone()) } }
         .Back => {
             let dest = s.tabs[at].past.pop() ?? { return }
             s.tabs[at].future.push(dir.clone())
             s.location(dest,false)
+            if s.tabs[at].view==3 && !dir.is_empty() && haven_files.parent(dir)==dest { s.pending.push(dir.clone()) }
             s.load(jobs)
         }
         .Forward => {
@@ -266,21 +268,29 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             s.location(dest,false)
             s.load(jobs)
         }
-        .Refresh => { s.refresh(jobs); jobs.submit(.Volumes) }
+        .Refresh => { s.columns.clear(); s.refresh(jobs); jobs.submit(.Volumes) }
         .NewTab | .Tab(_) | .Close(_) | .Reopen | .OpenTab => s.activate(jobs,a)
         .Open => s.open(jobs)
         .Edit(field) => s.edit(jobs,field)
         .Clear => { s.tabs[at].selected.clear(); s.peek(jobs) }
         .File(row) => s.select(jobs,row,if shift { .Extend } else { .Only })
         .SelectAll => { let n = s.count(); s.tabs[at].selected.all(n); s.peek(jobs) }
-        .View(mode) => { s.tabs[at].view=mode; s.tabs[at].offset=0.0; s.preference(); s.peek(jobs) }
+        .View(mode) => {
+            s.tabs[at].view=mode
+            s.tabs[at].offset=0.0
+            s.tabs[at].column_root = dir.clone()
+            s.columns.clear()
+            s.preference()
+            s.peek(jobs)
+            s.reveal_row()
+        }
         .Default(mode) => { s.prefs.default_view = view_name(mode); s.changed=true }
         .Settings => s.settings = true
         .ToggleSection(i) => { flip(mut s.prefs.collapsed_sections,section_name(i)); s.changed=true }
         .Sidebar => s.sidebar = !s.sidebar
         .Smoothing => { s.prefs.font_smoothing = !s.prefs.font_smoothing; s.changed=true }
         .Ignore => { s.prefs.respect_gitignore = !s.prefs.respect_gitignore; s.changed=true }
-        .Hidden => { s.prefs.show_hidden = !s.prefs.show_hidden; s.changed=true; s.refresh(jobs) }
+        .Hidden => { s.columns.clear(); s.prefs.show_hidden = !s.prefs.show_hidden; s.changed=true; s.refresh(jobs) }
         .Preview => { s.prefs.preview_visible = !s.prefs.preview_visible; s.changed=true; s.peek(jobs) }
         .Icon(delta) => { s.prefs.grid_icon_size=std.num.clamp(s.prefs.grid_icon_size+delta.to_f32(),48.0f32,128.0f32); s.changed=true }
         .Order(_) | .FoldersFirst => {

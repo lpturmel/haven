@@ -127,7 +127,7 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
     if !e.command && (k>=123 && k<=126 || k==115 || k==119 || k==116 || k==121) {
         let t = s.tabs[s.active]
         if t.view==3 && (k==123 || k==124) {
-            s.action(jobs,if k==123 { .Parent } else { .Open },win,false)
+            if k==123 { s.action(jobs,.Parent,win,false) } else { s.column_right(jobs) }
             return
         }
         let cols = if t.view==2 { s.grid_cols } else { 1u32 }
@@ -182,7 +182,7 @@ fn Workspace.destination(s:Workspace,action:Action) -> str {
         .Drive(i) => { return s.volumes[i].mount.clone() }
         .Tab(i) => { return s.tabs[i].path.clone() }
         .Path(i) => { return s.crumbs[i].clone() }
-        .Column(i) => { if i<s.adjacent.entries.len().to_u32() { return s.adjacent.entries[i.to_u64()].path.clone() } }
+        .Column(ticket,row) => { return s.column_target(ticket,row) }
         _ => {}
     }
     s.tabs[s.active].path.clone()
@@ -203,8 +203,19 @@ fn wheel(mut s:Workspace,v:Surface,scroll:u64,e:hemlock.native.Event,settings:bo
         let items = s.volumes.len()+s.prefs.sidebar_pins.len()+s.prefs.tags.len()
         let max = 484.0+items.to_f32()*29.0-v.height
         s.rail_offset=std.num.clamp(s.rail_offset-dy,0.0f32,std.num.max(0.0f32,max))
+    } else if s.tabs[s.active].view==3 && (e.dx.abs()>e.dy.abs() || e.shift) {
+        let delta = if e.dx!=0.0 { e.dx.to_f32() } else { dy }
+        s.column_x=std.num.clamp(s.column_x-delta,0.0f32,s.column_limit)
+        s.follow_columns=false
+    } else if scroll>=10 && scroll-10<s.columns.len() {
+        let i = scroll - 10
+        let max = s.columns[i].listing.entries.len().to_f32()*24.0+16.0-s.rows_height
+        s.columns[i].offset = std.num.clamp(s.columns[i].offset-dy,0.0f32,std.num.max(0.0f32,max))
+    } else if scroll==4 && !s.adjacent.path.is_empty() {
+        let max = s.adjacent.listing.entries.len().to_f32()*24.0+16.0-s.rows_height
+        s.adjacent.offset = std.num.clamp(s.adjacent.offset-dy,0.0f32,std.num.max(0.0f32,max))
     } else if scroll==4 {
-        let extent = std.num.max(s.preview.lines.len().to_f32()*17.0+228.0,s.adjacent.entries.len().to_f32()*24.0+110.0)
+        let extent = s.preview.lines.len().to_f32()*17.0+228.0
         s.preview_offset=std.num.clamp(s.preview_offset-dy,0.0f32,std.num.max(0.0f32,extent-v.height))
     } else {
         let current = s.tabs[s.active].offset

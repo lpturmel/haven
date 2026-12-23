@@ -161,34 +161,22 @@ fn preview(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.C
     } else if t.selected.cursor is .Some(row) && row.to_u64() < s.order.len() {
         let item = s.listing.entries[s.order[row.to_u64()].to_u64()]
         let p = s.preview
-        if t.view == 3 && item.is_navigable() {
-            let span = hemlock.visible_rows(s.adjacent.entries.len().to_u32(),s.preview_offset,bottom-91.0,24.0,0)
+        if p.kind == "Image" { icons.rounded_image(c,item.path,left+16.0,111.0,width-32.0,224.0,6.0) }
+        else if p.kind == "Text" {
+            c.fill(left+12.0,105.0,width-24.0,bottom-205.0,6.0,0x18181bff)
+            let span = hemlock.visible_rows(p.lines.len().to_u32(),s.preview_offset,bottom-219.0,17.0,0)
+            c.clip(left+12.0,107.0,width-24.0,bottom-209.0)
             for i in span.first.to_u64()..span.end.to_u64() {
-                let sub = s.adjacent.entries[i]
-                let top = 99.0+i.to_f32()*24.0-s.preview_offset
-                item_icon(icons,c,sub,left+14.0,top+4.0,16.0)
-                c.text(sub.name,left+38.0,top+12.0,174.0,13.0,400,TEXT)
-                v.hit(.Column(i.to_u32()),left+6.0,top,218.0,24.0)
+                let cy = 123.0+i.to_f32()*17.0-s.preview_offset
+                right(c,"${i+1}",left+44.0,cy,30.0,11.0,0,FAINT)
+                code_line(c,p.lines[i],p.language,left+54.0,cy,width-72.0)
             }
-            c.fill(left+229.0,91.0,1.0,bottom-91.0,0.0,RULE)
-        } else {
-            if p.kind == "Image" { icons.rounded_image(c,item.path,left+16.0,111.0,width-32.0,224.0,6.0) }
-            else if p.kind == "Text" {
-                c.fill(left+12.0,105.0,width-24.0,bottom-205.0,6.0,0x18181bff)
-                let span = hemlock.visible_rows(p.lines.len().to_u32(),s.preview_offset,bottom-219.0,17.0,0)
-                c.clip(left+12.0,107.0,width-24.0,bottom-209.0)
-                for i in span.first.to_u64()..span.end.to_u64() {
-                    let cy = 123.0+i.to_f32()*17.0-s.preview_offset
-                    right(c,"${i+1}",left+44.0,cy,30.0,11.0,0,FAINT)
-                    code_line(c,p.lines[i],p.language,left+54.0,cy,width-72.0)
-                }
-                c.restore()
-            } else { item_icon(icons,c,item,mid-64.0,138.0,128.0) }
-            let dy = if p.kind=="Text" { bottom-73.0 } else if p.kind=="Image" { 364.0f32 } else { 295.0f32 }
-            center(c,item.name,mid,dy,width-24.0,15.0,600,TEXT)
-            let meta = if item.is_dir { "${p.count} items" } else { "${haven_files.kind_label(item)} · ${haven_files.size(item.size)}" }
-            center(c,meta,mid,dy+25.0,width-24.0,12.0,400,MUTED)
-        }
+            c.restore()
+        } else { item_icon(icons,c,item,mid-64.0,138.0,128.0) }
+        let dy = if p.kind=="Text" { bottom-73.0 } else if p.kind=="Image" { 364.0f32 } else { 295.0f32 }
+        center(c,item.name,mid,dy,width-24.0,15.0,600,TEXT)
+        let meta = if item.is_dir { "${p.count} items" } else { "${haven_files.kind_label(item)} · ${haven_files.size(item.size)}" }
+        center(c,meta,mid,dy+25.0,width-24.0,12.0,400,MUTED)
     }
     c.restore()
 }
