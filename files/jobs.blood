@@ -47,6 +47,7 @@ pub struct Jobs {
     priv scans: std.sync.Channel<Job>
     priv latest_tags: std.sync.Atomic<u64>
     priv latest: std.sync.Atomic<u64>
+    priv outstanding: std.sync.Atomic<u64>
     priv watching: std.sync.Atomic<bool>
     priv stopping: std.sync.Atomic<bool>
     priv pending: std.sync.Channel<Job>
@@ -64,6 +65,7 @@ pub fn Jobs.at(home: str, file: str) -> Jobs {
         scans: std.sync.Channel.unbounded<Job>()
         latest_tags: std.sync.Atomic.new<u64>(0)
         latest: std.sync.Atomic.new<u64>(0)
+        outstanding: std.sync.Atomic.new<u64>(0)
         watching: std.sync.Atomic.new<bool>(false)
         stopping: std.sync.Atomic.new<bool>(false)
         pending: std.sync.Channel.unbounded<Job>()
@@ -73,13 +75,24 @@ pub fn Jobs.at(home: str, file: str) -> Jobs {
 
 pub fn Jobs.submit(j: Jobs, move request: Job) {
     if request is .Find { id, .. } { j.latest.store(id, .Release) }
+    if request is .ReadTags { id, .. } {
+        j.latest_tags.store(id, .Release)
+    }
     // Slow volumes must not accumulate an unbounded backlog of polls.
     if request is .Changes { .. } {
         if j.watching.swap(true, .AcqRel) { return }
     }
-    if (request is .PreviewRename { .. }) || (request is .Size { .. }) || (request is .Find { .. }) || (request is .Tagged { .. }) {
-        let _ = j.scans.send(move request)
-    } else { let _ = j.pending.send(move request) }
+    let _ = j.outstanding.fetch_add(1u64, .AcqRel)
+    let queued = if (request is .ReadTags { .. }) || (request is .PreviewRename { .. }) || (request is .Size { .. }) || (request is .Find { .. }) || (request is .Tagged { .. }) {
+        j.scans.send(move request).is_ok()
+    } else { j.pending.send(move request).is_ok() }
+    if !queued { let _ = j.outstanding.fetch_sub(1u64, .AcqRel) }
+}
+
+/// A completed reply stays visible until the UI has actually consumed it.
+/// Workers publish the reply before decrementing the outstanding count.
+pub fn Jobs.busy(j: Jobs) -> bool {
+    j.outstanding.load(.Acquire) != 0 || j.done.len() != 0
 }
 
 pub fn Jobs.poll(j: Jobs) -> Option<Reply> {
@@ -90,11 +103,13 @@ pub fn Jobs.wait(j: Jobs) -> Option<Reply> {
     .Some(j.done.recv() ?? { return .None })
 }
 
+pub fn Jobs.cancel_tags(j: Jobs) { j.latest_tags.store(std.u64.MAX, .Release) }
+
 pub fn Jobs.cancel_find(j: Jobs) { j.latest.store(std.u64.MAX, .Release) }
 
 pub fn Jobs.stop(j: Jobs) {
     j.stopping.store(true, .Release)
-    j.latest_tags.store(std.u64.MAX, .Release)
+    j.cancel_tags()
     j.cancel_find()
     j.scans.close()
     j.pending.close()
@@ -160,20 +175,10 @@ priv fn serve_queue(j: Jobs, pending: std.sync.Channel<Job>, cancellable: bool)
     needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
     while true {
         let request = pending.recv() ?? { break }
+        defer { let _ = j.outstanding.fetch_sub(1u64, .AcqRel) }
         if cancellable && j.stopping.load(.Acquire) { break }
         let reply = process(j, move request)
         if reply is .Unchanged { continue }
-        if !cancellable && !j.stopping.load(.Acquire) {
-            if reply is .Listed { id, listing } {
-                j.latest_tags.store(id, .Release)
-                if listing.entries.len() > 400 {
-                    let next = Job.ReadTags { id, packed: packed_paths(listing.entries) }
-                    let _ = j.done.send(move reply)
-                    let _ = j.scans.send(move next)
-                    continue
-                }
-            }
-        }
         let _ = j.done.send(move reply)
     }
 }
@@ -194,7 +199,9 @@ test "background worker can list and shut down without blocking event delivery" 
         let jobs = Jobs.new()
         scope {
             let worker = fork { jobs.serve() }
+            assert !jobs.busy()
             jobs.submit(.List { id: 7, path: "/", show_hidden: false })
+            assert jobs.busy()
             if jobs.wait() is .Some(.Listed { id, listing }) {
                 assert id == 7
                 assert listing.error.is_empty()
@@ -202,6 +209,9 @@ test "background worker can list and shut down without blocking event delivery" 
             } else { assert false }
             jobs.stop()
             std.tasks.Task.join_ok(move worker)
+            assert !jobs.busy()
+            jobs.submit(.Volumes)
+            assert !jobs.busy()
         }
         jobs.release()
     }

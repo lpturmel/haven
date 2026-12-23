@@ -1,0 +1,85 @@
+namespace haven
+
+fn initial_workspace(jobs:haven_files.Jobs, move saved:Option<haven_files.Reply>) -> Workspace needs { std.sys.Env } {
+    let prefs = haven_files.AppState {}
+    match move saved {
+        .Some(.State(state)) => { prefs = move state }
+        _ => {}
+    }
+    let home = haven_files.home_dir()
+    let args: Vec<str> = []
+    let cwd = std.os.env("PWD") ?? home.clone()
+    for arg in std.os.args() {
+        if !arg.starts_with("-") { args.push(haven_files.expand(arg,cwd,home)) }
+    }
+    let s = restore(move prefs,home,args)
+    s.sidebar = (std.os.env("HAVEN_HIDE_SIDEBAR") ?? "")!="1"
+    s.settings = (std.os.env("HAVEN_OPEN_SETTINGS") ?? "")=="1"
+    if std.sys.Env.var("HAVEN_FONT_SMOOTHING") is .Some(value) { s.prefs.font_smoothing = value=="1" }
+    s.load(jobs)
+    move s
+}
+
+// Only prime a bounded slice of the first viewport. All requests use the
+// normal asynchronous cache. Painting on another screen or after a resize
+// simply looks up the correct pixel dimensions again.
+fn Workspace.preload(mut s:Workspace, icons:hemlock.ink.Cache, width:f32, height:f32, scale:f64)
+    needs { hemlock.ink.Graphics } {
+    if s.loading { return }
+    let view = s.tabs[s.active].view
+    let left = if s.sidebar { s.prefs.sidebar_width+5.0 } else { 7.0f32 }
+    let room = width-left-7.0
+    if s.tabs[s.active].path.is_empty() {
+        for i in 0..std.num.min(16u64,s.prefs.start_pins.len()) {
+            icons.prefetch_icon(s.prefs.start_pins[i],56.0,scale)
+        }
+        for i in 0..std.num.min(16u64,s.volumes.len()) {
+            icons.prefetch_icon(s.volumes[i].mount,40.0,scale)
+        }
+        for i in 0..std.num.min(12u64,s.prefs.history.len()) {
+            icons.prefetch_type(std.path.extension(s.prefs.history[i].path) ?? "",18.0,scale)
+        }
+        return
+    }
+    let plan = haven_views.panel(view,false,false,s.prefs.preview_visible,s.order.is_empty(),false,
+        !s.tabs[s.active].filter.is_empty(),!s.listing.error.is_empty())
+    let preview_width = std.num.min(s.prefs.preview_width,room-270.0)
+    let content = if plan.preview==1 { room-preview_width-plan.splitter } else { room }
+    s.prepare_viewport(content,height-33.0,view)
+    if s.reveal_after_layout {
+        s.tabs[s.active].offset = 0.0
+        s.reveal_row()
+    }
+    let (first,end) = viewport_rows(s)
+    let side = match view { 2 => s.prefs.grid_icon_size, 3 => 16.0f32, _ => 18.0f32 }
+    for i in first..std.num.min(first+64,end) {
+        let file = s.listing.entries[s.order[i].to_u64()]
+        if view==2 && haven_files.is_image_ext(file.ext) { icons.prefetch_image(file.path,side,scale) }
+        else if file.is_navigable() { icons.prefetch_type("public.folder",side,scale) }
+        else if file.is_package || file.is_symlink { icons.prefetch_icon(file.path,side,scale) }
+        else { icons.prefetch_type(file.ext,side,scale) }
+    }
+}
+
+test "opening a file primes the visible grid at its final width and coalesces identical icons" {
+    provide { hemlock.ink.Graphics } {
+        let path = "/sample/item-240.txt"
+        let s = restore(haven_files.AppState { default_view:"Grid", preview_visible:false, grid_icon_size:128.0 },"/sample",[path.clone()])
+        let listing = haven_files.Listing { reveal_file:path.clone(),deferred_tags:true }
+        for i in 0..400 {
+            let name = "item-$i.txt"
+            listing.entries.push(haven_files.Entry { name:name.clone(),path:"/sample/$name",ext:"txt" })
+        }
+        s.accept(0,move listing)
+        assert s.reveal_after_layout && s.tabs[0].selected.count == 1
+        let icons = hemlock.ink.Cache.new()
+        s.preload(icons,900.0,560.0,2.0)
+        let (first,end) = viewport_rows(s)
+        let row = (s.tabs[0].selected.cursor ?? std.u32.MAX).to_u64()
+        assert first>0 && first<=row && row<end && s.grid_cols==3
+        assert s.listing.entries[s.order[row].to_u64()].path == path
+        assert icons.busy() && icons.misses()==1
+        icons.stop()
+        icons.release()
+    }
+}

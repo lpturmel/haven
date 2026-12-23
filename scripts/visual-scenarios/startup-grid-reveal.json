@@ -1,0 +1,7 @@
+{
+  "description": "Launching with a file in a narrow grid should reveal the selected file and preserve the 128-point icons and wrapped labels.",
+  "view": "Grid",
+  "size": "900x560",
+  "state": {"preview_visible": false, "grid_icon_size": 128},
+  "args": ["$FIXTURE/big.bin"]
+}

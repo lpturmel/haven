@@ -34,8 +34,12 @@ fn Workspace.go(mut s:Workspace,jobs:haven_files.Jobs,path:str) {
     s.load(jobs)
 }
 
+fn Workspace.remember_selection(mut s:Workspace) {
+    s.tabs[s.active].selection = if s.loading { s.pending.clone() } else { s.selected_paths() }
+}
+
 fn Workspace.activate(mut s:Workspace,jobs:haven_files.Jobs,a:Action) {
-    s.tabs[s.active].selection = s.selected_paths()
+    s.remember_selection()
     match a {
         .Tab(i) => s.switch(i)
         .Close(i) => s.close_tab(i)
@@ -276,11 +280,8 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             let tag = s.prefs.tags[i].name.clone()
             s.location(s.home.clone(),true)
             s.columns.clear()
-            s.tabs[at].tag = tag.clone()
-            s.request += 1
-            s.order.clear()
-            s.loading = true
-            jobs.submit(.Tagged { id:s.request,name:move tag })
+            s.tabs[at].tag = move tag
+            s.load(jobs)
         }
         .Recent(i) => jobs.submit(.Open { path:s.prefs.history[i].path.clone(), mode:"File",app:"" })
         .Column(ticket,row) => s.column_click(jobs,ticket,row)

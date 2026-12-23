@@ -19,6 +19,7 @@ pub struct Entry {
 pub fn Entry.is_navigable(e: Entry) -> bool { e.is_dir && !e.is_package }
 
 pub struct Listing {
+    deferred_tags: bool = false
     stamp: i64 = 0
     available: u64 = 0
     reveal_file: str = ""
@@ -176,7 +177,8 @@ priv fn snapshot_at(path: str, show_hidden: bool, stamp: i64) -> Listing needs {
     let listing = bulk(path, show_hidden) ?? list_dir(path, show_hidden)
     listing.stamp = stamp
     listing.available = available_space(path) ?? 0u64
-    if listing.entries.len() <= 400 {
+    listing.deferred_tags = listing.entries.len() > 400
+    if !listing.deferred_tags {
         for item in mut listing.entries { item.tags = read_tags(item.path) }
     }
     move listing

@@ -5,6 +5,8 @@ struct TagEdit {
     counts: Map<str,u64> = Map.new()
     offset: f32 = 0.0
     color: u64 = 5
+    waiting: bool = false
+    toggles: Vec<u64> = []
 }
 
 fn tag_swatch(i:u64) -> str {
@@ -12,10 +14,18 @@ fn tag_swatch(i:u64) -> str {
 }
 
 fn Workspace.tag_status(mut s:Workspace) {
+    s.tag_edit.waiting=false
+    s.tag_edit.counts=Map.new()
     let selection=s.tabs[s.active].selected
     for i in 0..s.order.len() {
         if !selection.has(i.to_u32()) { continue }
-        for tag in s.listing.entries[s.order[i].to_u64()].tags {
+        let index=s.order[i].to_u64()
+        if !s.tag_reads.ready.is_empty() && s.tag_reads.ready[index]==0 {
+            s.tag_edit.waiting=true
+            s.tag_edit.counts=Map.new()
+            return
+        }
+        for tag in s.listing.entries[index].tags {
             let key=std.text.ascii_lower_str(tag.name)
             let count=s.tag_edit.counts.get(key) ?? 0u64
             s.tag_edit.counts.insert(move key,count+1)
@@ -47,10 +57,17 @@ fn Workspace.add_tag(mut s:Workspace,jobs:haven_files.Jobs,value:str) {
 
 fn Workspace.toggle_tag(mut s:Workspace,jobs:haven_files.Jobs,i:u64) {
     if i>=s.prefs.tags.len() { return }
+    if s.tag_edit.waiting { s.tag_edit.toggles.push(i); return }
     let tag=s.prefs.tags[i].clone()
     let count=s.tag_edit.counts.get(std.text.ascii_lower_str(tag.name)) ?? 0u64
     let add=count!=s.tag_edit.paths.len()
     s.apply_tag(jobs,tag,add)
+}
+
+fn Workspace.flush_tag_actions(mut s:Workspace,jobs:haven_files.Jobs) {
+    if s.tag_edit.toggles.is_empty() { return }
+    let toggles = std.mem.replace(mut s.tag_edit.toggles,[])
+    for i in toggles { s.toggle_tag(jobs,i) }
 }
 
 fn dialog_frame(mut v:Surface,c:hemlock.ink.Canvas,w:f32,h:f32) -> f32 needs { hemlock.ink.Graphics } {

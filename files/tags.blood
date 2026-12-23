@@ -132,13 +132,15 @@ test "Finder tags preserve Unicode names, color indices and removal" {
 /// Pass the worker a compact snapshot of the original names. Do not perform
 /// a second enumeration, sort or stat pass. A single getxattr per entry
 /// handles untagged files and the usual small property list.
-priv fn packed_paths(entries: [Entry]) -> Vec<u8> {
-    let bytes = std.bytes.Bytes.with_capacity(entries.len() * 48)
-    for entry in entries {
-        bytes.push_str(entry.path)
+pub fn tag_request(id: u64, entries: [Entry], rows: [u32]) -> Job {
+    let size = 0u64
+    for row in rows { size += entries[row.to_u64()].path.len() + 1 }
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    for row in rows {
+        bytes.push_str(entries[row.to_u64()].path)
         bytes.push_byte(0)
     }
-    bytes.into_vec()
+    .ReadTags { id, packed: bytes.into_vec() }
 }
 
 priv fn deferred_tags(id: u64, packed: [u8], latest: std.sync.Atomic<u64>) -> Reply needs { Darwin } {
@@ -154,13 +156,14 @@ priv fn deferred_tags(id: u64, packed: [u8], latest: std.sync.Atomic<u64>) -> Re
         }
         first = i + 1
     }
-    if found.len() == 0 { return .Unchanged }
+    // An empty reply still completes the requested rows, including untagged files.
     .TagRows { id, tags: move found }
 }
 
-pub fn apply_tag_rows(mut listing: Listing, move tags: Map<str, Vec<Tag>>) {
-    for entry in mut listing.entries {
-        if tags.remove(entry.path) is .Some(values) { entry.tags = move values }
+pub fn apply_tag_rows(mut listing: Listing, rows: [u32], move tags: Map<str, Vec<Tag>>) {
+    for row in rows {
+        let i = row.to_u64()
+        if tags.remove(listing.entries[i].path) is .Some(values) { listing.entries[i].tags = move values }
         if tags.len() == 0 { break }
     }
 }
@@ -175,13 +178,14 @@ test "deferred tags skip stale results and bind by path after reordering" {
         std.sys.write_text(b, "two") ?? { assert false }
         assert write_tags(a, [Tag { name: "Sample", color: "Green" }])
         let listing = Listing { entries: [Entry { path: a.clone() }, Entry { path: b.clone() }] }
-        let bytes = packed_paths(listing.entries)
+        let rows = [0u32,1]
+        let .ReadTags { packed:bytes, .. } = tag_request(2,listing.entries,rows) else { assert false; return }
         let latest = std.sync.Atomic.new<u64>(2)
         assert deferred_tags(1, bytes, latest) is .Unchanged
         let .TagRows { id, tags } = deferred_tags(2, bytes, latest) else { assert false; return }
         assert id == 2 && tags.len() == 1
         listing.entries.swap(0, 1)
-        apply_tag_rows(mut listing, move tags)
+        apply_tag_rows(mut listing, rows, move tags)
         assert listing.entries[0].tags.is_empty()
         assert listing.entries[1].tags[0].color == "Green"
     }

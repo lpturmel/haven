@@ -247,6 +247,7 @@ fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_f
     let route=v.tree.route(x,y)
     let a=v.actions.get(route.target) ?? Action.Idle
     if e.kind==100 {
+        s.remember_selection()
         for path in e.paths { s.add_tab(path) }
         s.load(jobs)
         return

@@ -1,0 +1,177 @@
+namespace haven
+
+// State is keyed by snapshot index, independent of filtered or sorted order.
+// Keep just one read outstanding. Scrolling during a read coalesces to the
+// latest viewport when the worker replies, including a negative result.
+struct TagReads {
+    ready: Vec<u8> = []
+    pending: Vec<u32> = []
+    completed: u64 = 0
+}
+
+fn Workspace.fetch_tags(mut s: Workspace, jobs: haven_files.Jobs) {
+    if s.field == .Tags && !s.tag_edit.waiting { s.flush_tag_actions(jobs) }
+    if s.tag_reads.ready.is_empty() || !s.tag_reads.pending.is_empty() { return }
+    let tab = s.tabs[s.active]
+    let all = tab.sort.rank("Tags").is_some()
+    let editing = s.field == .Tags && s.tag_edit.waiting
+    let (first, end) = viewport_rows(s)
+    let from = if editing || all { 0u64 } else { first }
+    // A tag sort orders the full snapshot. Read it once, including
+    // currently filtered rows, so a filter change needs no rescan.
+    let until = if all { s.tag_reads.ready.len() } else if editing { s.order.len() } else { end }
+    for i in from..until {
+        if !all && (i < first || i >= end) && !tab.selected.has(i.to_u32()) { continue }
+        let row = if all { i.to_u32() } else { s.order[i] }
+        if s.tag_reads.ready[row.to_u64()] == 0 { s.tag_reads.pending.push(row) }
+    }
+    if !editing && !all && tab.selected.cursor is .Some(cursor) {
+        let pos = cursor.to_u64()
+        if pos < s.order.len() && (pos < first || pos >= end) {
+            let row = s.order[pos]
+            if s.tag_reads.ready[row.to_u64()] == 0 { s.tag_reads.pending.push(row) }
+        }
+    }
+    if !s.tag_reads.pending.is_empty() {
+        jobs.submit(haven_files.tag_request(s.request, s.listing.entries, s.tag_reads.pending))
+    }
+}
+
+// Tags can arrive after the user has selected rows. Track the snapshot
+// indices through the sort, including a deselected anchor. Select All
+// retains its constant-space representation even in very large folders.
+priv fn Workspace.reorder_tags(mut s: Workspace) {
+    let selection = std.mem.replace(mut s.tabs[s.active].selected,hemlock.Selection {})
+    if selection.count==0 { s.project(); return }
+    let n = s.count()
+    let selected = if selection.count==n { Vec.zeroed_u8(0) } else { Vec.zeroed_u8(s.listing.entries.len()) }
+    if selection.count!=n {
+        for i in 0..n {
+            if selection.has(i) { selected[s.order[i.to_u64()].to_u64()] = 1 }
+        }
+    }
+    let cursor = s.order.get((selection.cursor ?? std.u32.MAX).to_u64()) ?? std.u32.MAX
+    let anchor = s.order.get((selection.anchor ?? std.u32.MAX).to_u64()) ?? std.u32.MAX
+    s.project()
+    let result = hemlock.Selection {}
+    if selection.count==n { result.all(n) }
+    let new_cursor:Option<u32> = .None
+    let new_anchor:Option<u32> = .None
+    for i in 0..s.order.len() {
+        let id = s.order[i]
+        if selection.count!=n && selected[id.to_u64()]!=0 {
+            result.select(n,i.to_u32(),.Toggle)
+        }
+        if id == cursor { new_cursor = .Some(i.to_u32()) }
+        if id == anchor { new_anchor = .Some(i.to_u32()) }
+    }
+    result.cursor = new_cursor
+    result.anchor = new_anchor
+    s.tabs[s.active].selected = move result
+}
+
+fn Workspace.receive_tags(mut s: Workspace, jobs: haven_files.Jobs, id: u64, move tags: Map<str,Vec<haven_files.Tag>>) {
+    if id != s.request || s.tag_reads.pending.is_empty() { return }
+    for row in s.tag_reads.pending { s.tag_reads.ready[row.to_u64()] = 1 }
+    s.tag_reads.completed += s.tag_reads.pending.len()
+    if !tags.is_empty() {
+        haven_files.apply_tag_rows(mut s.listing, s.tag_reads.pending, move tags)
+        if s.tabs[s.active].sort.rank("Tags").is_some() {
+            s.reorder_tags()
+        }
+        s.dirty = true
+    }
+    s.tag_reads.pending.clear()
+    if s.tag_reads.completed == s.tag_reads.ready.len() { s.tag_reads = TagReads {} }
+    if s.field == .Tags && s.tag_edit.waiting {
+        s.tag_status()
+        s.dirty = true
+    }
+    s.fetch_tags(jobs)
+}
+
+test "tag requests follow visible projected ranges, coalesce movement and skip known rows" {
+    let jobs = haven_files.Jobs.at("/sample","")
+    let s = restore(haven_files.AppState {}, "/sample", ["/sample"])
+    s.request = 8
+    let listing = haven_files.Listing { deferred_tags: true }
+    for i in 0..10000 {
+        listing.entries.push(haven_files.Entry { name: "path-$i", path: "/sample/path-$i" })
+    }
+    s.accept(8, move listing)
+    s.order = [998u32, 7, 4, 233, 184, 288]
+    s.rows_height = 52.0
+    s.tabs[0].offset = 8.0
+    s.fetch_tags(jobs)
+    assert s.tag_reads.pending == [998u32, 7]
+    s.tabs[0].view = 2
+    s.grid_cols = 2
+    s.rows_height = 124.0
+    s.tabs[0].offset = 132.0
+    s.fetch_tags(jobs)
+    assert s.tag_reads.pending == [998u32, 7]
+    s.receive_tags(jobs, 7, Map.new())
+    assert s.tag_reads.ready[7] == 0
+    s.dirty = false
+    s.receive_tags(jobs, 8, Map.new())
+    assert !s.dirty && s.tag_reads.ready[7] == 1
+    assert s.tag_reads.pending == [4u32, 233]
+    s.receive_tags(jobs, 8, Map.new())
+    s.fetch_tags(jobs)
+    assert s.tag_reads.pending.is_empty()
+    s.tabs[0].view = 3
+    s.tabs[0].offset = 8.0
+    s.rows_height = 24.0
+    s.tabs[0].selected.select(6, 5, .Only)
+    s.fetch_tags(jobs)
+    assert s.tag_reads.pending == [288u32]
+    s.edit(jobs, .Tags)
+    assert s.tag_edit.waiting
+    s.refresh(jobs)
+    assert s.tag_reads.ready.is_empty() && s.tag_reads.pending.is_empty()
+    s.receive_tags(jobs, 8, Map.new())
+    assert s.listing.entries.is_empty()
+    s.accept(9, haven_files.Listing { entries: [
+        haven_files.Entry { name:"path-288", path:"/sample/path-288", tags:[haven_files.Tag { name:"Green" }] }
+    ] })
+    assert !s.tag_edit.waiting && s.tag_edit.counts.lookup("green") == .Some(1)
+    jobs.stop()
+    jobs.release()
+}
+
+test "large directory tag edits include offscreen files, reuse known negatives and honor tag sort" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home = dir.path()
+        for i in 0..401 { std.sys.write_text(haven_files.join(home, "item-$i"), "") ?? { assert false } }
+        let path = haven_files.join(home, "item-400")
+        assert haven_files.write_tags(path,[haven_files.Tag { name:"Red",color:"Red" }])
+        let s = restore(haven_files.AppState { tags:haven_files.default_tags() },home,[home.clone()])
+        let jobs = haven_files.Jobs.at(home, "")
+        scope {
+            let worker = fork { jobs.serve() }
+            s.load(jobs)
+            if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+            assert s.listing.deferred_tags && s.count() == 401
+            s.rows_height = 52.0
+            s.fetch_tags(jobs)
+            assert s.tag_reads.pending.len() == 2
+            if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+            assert s.tag_reads.pending.is_empty()
+            s.tabs[0].selected.all(401)
+            s.edit(jobs, .Tags)
+            s.fetch_tags(jobs)
+            assert s.tag_edit.waiting && s.tag_reads.pending.len() == 399
+            s.tabs[0].sort.click("Tags",false)
+            if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+            assert !s.tag_edit.waiting && s.tag_edit.counts.lookup("red") == .Some(1)
+            assert s.tabs[0].selected.count == 401 && s.order[0] == 400
+            assert s.tabs[0].selected.span.end == 401
+            assert s.tag_reads.ready.is_empty()
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
