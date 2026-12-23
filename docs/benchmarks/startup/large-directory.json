@@ -1,0 +1,197 @@
+{
+  "backingScale": 2,
+  "differences": [],
+  "display": 1,
+  "executableBytes": {
+    "baseline": 1069840,
+    "candidate": 1053808
+  },
+  "extraFiles": 10000,
+  "medians": [
+    {
+      "cpuMs": 457.2192083333333,
+      "footprintBytes": 65455160,
+      "label": "baseline",
+      "launchToWindowMs": 218.02404150366783,
+      "residentBytes": 79331328,
+      "view": "list"
+    },
+    {
+      "cpuMs": 183.23791666666665,
+      "footprintBytes": 59065400,
+      "label": "candidate",
+      "launchToWindowMs": 215.61512537300587,
+      "residentBytes": 74661888,
+      "view": "list"
+    }
+  ],
+  "overflowTabs": 20,
+  "pairedCaptures": false,
+  "runs": 9,
+  "samples": [
+    {
+      "cpuMs": 459.922,
+      "footprintBytes": 65651768,
+      "label": "baseline",
+      "launchToWindowMs": 235.50379183143377,
+      "residentBytes": 79560704,
+      "run": 1,
+      "view": "list"
+    },
+    {
+      "cpuMs": 193.973875,
+      "footprintBytes": 58721312,
+      "label": "candidate",
+      "launchToWindowMs": 229.12033321335912,
+      "residentBytes": 74514432,
+      "run": 1,
+      "view": "list"
+    },
+    {
+      "cpuMs": 183.20016666666666,
+      "footprintBytes": 59065400,
+      "label": "candidate",
+      "launchToWindowMs": 205.38958348333836,
+      "residentBytes": 75268096,
+      "run": 2,
+      "view": "list"
+    },
+    {
+      "cpuMs": 462.3192916666667,
+      "footprintBytes": 64980000,
+      "label": "baseline",
+      "launchToWindowMs": 214.16108310222626,
+      "residentBytes": 78888960,
+      "run": 2,
+      "view": "list"
+    },
+    {
+      "cpuMs": 385.569125,
+      "footprintBytes": 65373240,
+      "label": "baseline",
+      "launchToWindowMs": 205.0292082130909,
+      "residentBytes": 79331328,
+      "run": 3,
+      "view": "list"
+    },
+    {
+      "cpuMs": 177.1465,
+      "footprintBytes": 59212832,
+      "label": "candidate",
+      "launchToWindowMs": 211.238875053823,
+      "residentBytes": 74891264,
+      "run": 3,
+      "view": "list"
+    },
+    {
+      "cpuMs": 183.23791666666665,
+      "footprintBytes": 58623008,
+      "label": "candidate",
+      "launchToWindowMs": 215.61512537300587,
+      "residentBytes": 74334208,
+      "run": 4,
+      "view": "list"
+    },
+    {
+      "cpuMs": 492.87325,
+      "footprintBytes": 65389624,
+      "label": "baseline",
+      "launchToWindowMs": 224.37441674992442,
+      "residentBytes": 79314944,
+      "run": 4,
+      "view": "list"
+    },
+    {
+      "cpuMs": 413.1405416666667,
+      "footprintBytes": 65373240,
+      "label": "baseline",
+      "launchToWindowMs": 235.0863330066204,
+      "residentBytes": 79298560,
+      "run": 5,
+      "view": "list"
+    },
+    {
+      "cpuMs": 203.29225,
+      "footprintBytes": 59458592,
+      "label": "candidate",
+      "launchToWindowMs": 247.81679129227996,
+      "residentBytes": 74924032,
+      "run": 5,
+      "view": "list"
+    },
+    {
+      "cpuMs": 200.47970833333335,
+      "footprintBytes": 59278344,
+      "label": "candidate",
+      "launchToWindowMs": 244.20645833015442,
+      "residentBytes": 74661888,
+      "run": 6,
+      "view": "list"
+    },
+    {
+      "cpuMs": 455.8393333333333,
+      "footprintBytes": 65455160,
+      "label": "baseline",
+      "launchToWindowMs": 190.3586252592504,
+      "residentBytes": 79331328,
+      "run": 6,
+      "view": "list"
+    },
+    {
+      "cpuMs": 460.512625,
+      "footprintBytes": 66012216,
+      "label": "baseline",
+      "launchToWindowMs": 225.55829165503383,
+      "residentBytes": 79937536,
+      "run": 7,
+      "view": "list"
+    },
+    {
+      "cpuMs": 205.11375,
+      "footprintBytes": 58901536,
+      "label": "candidate",
+      "launchToWindowMs": 228.08158304542303,
+      "residentBytes": 74645504,
+      "run": 7,
+      "view": "list"
+    },
+    {
+      "cpuMs": 177.07116666666667,
+      "footprintBytes": 58754080,
+      "label": "candidate",
+      "launchToWindowMs": 210.3874166496098,
+      "residentBytes": 74596352,
+      "run": 8,
+      "view": "list"
+    },
+    {
+      "cpuMs": 415.6424166666667,
+      "footprintBytes": 65766456,
+      "label": "baseline",
+      "launchToWindowMs": 218.02404150366783,
+      "residentBytes": 79724544,
+      "run": 8,
+      "view": "list"
+    },
+    {
+      "cpuMs": 457.2192083333333,
+      "footprintBytes": 65487928,
+      "label": "baseline",
+      "launchToWindowMs": 211.4895419217646,
+      "residentBytes": 79970304,
+      "run": 9,
+      "view": "list"
+    },
+    {
+      "cpuMs": 182.49083333333334,
+      "footprintBytes": 59180064,
+      "label": "candidate",
+      "launchToWindowMs": 210.77108336612582,
+      "residentBytes": 74940416,
+      "run": 9,
+      "view": "list"
+    }
+  ],
+  "settleMs": 1200,
+  "warmups": 1
+}

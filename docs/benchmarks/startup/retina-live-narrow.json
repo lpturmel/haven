@@ -1,0 +1,73 @@
+{
+  "backingScale": 2,
+  "differences": [
+    {
+      "changedPixels": 0,
+      "height": 1560,
+      "run": 1,
+      "view": "list",
+      "width": 2480
+    },
+    {
+      "changedPixels": 0,
+      "height": 1560,
+      "run": 1,
+      "view": "grid",
+      "width": 2480
+    },
+    {
+      "changedPixels": 0,
+      "height": 1560,
+      "run": 1,
+      "view": "columns",
+      "width": 2480
+    },
+    {
+      "changedPixels": 0,
+      "height": 1560,
+      "run": 1,
+      "view": "start",
+      "width": 2480
+    },
+    {
+      "changedPixels": 0,
+      "height": 1120,
+      "run": 1,
+      "view": "settings",
+      "width": 1120
+    },
+    {
+      "boundsXYWH": [
+        1575,
+        1073,
+        181,
+        19
+      ],
+      "changedPixels": 1393,
+      "height": 1120,
+      "run": 1,
+      "view": "narrow",
+      "width": 1800
+    },
+    {
+      "changedPixels": 0,
+      "height": 1120,
+      "run": 1,
+      "view": "overflow",
+      "width": 1800
+    }
+  ],
+  "display": 1,
+  "executableBytes": {
+    "baseline": 1069840,
+    "candidate": 1053808
+  },
+  "extraFiles": 0,
+  "medians": [],
+  "overflowTabs": 20,
+  "pairedCaptures": true,
+  "runs": 1,
+  "samples": [],
+  "settleMs": 1500,
+  "warmups": 0
+}

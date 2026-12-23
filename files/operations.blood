@@ -11,6 +11,7 @@ pub enum Operation {
     Trash(Vec<str>)
     Tags { paths: Vec<str>, tags: Vec<Tag> }
     SetTag { paths: Vec<str>, tag: Tag, enabled: bool }
+    ToggleTag { paths: Vec<str>, tag: Tag }
     Undo(Undo)
 }
 
@@ -288,6 +289,28 @@ priv fn restore(undo: Undo) -> Change needs { std.os.Libc, Darwin } {
     move result
 }
 
+priv fn set_tag(paths: [str], tag: Tag, enabled: bool) -> Change needs { std.os.Libc, Darwin } {
+    // Edit each file's current set on the serial worker. Applying a tag
+    // to a mixed selection must preserve its other, possibly unknown tags.
+    let result = Change {}
+    let key = std.text.ascii_lower_str(tag.name)
+    for path in paths {
+        if !valid_source(path) { result.error = "Invalid source"; break }
+        let prior = read_tags(path)
+        let index = prior.len()
+        for i in 0..prior.len() {
+            if std.text.ascii_lower_str(prior[i].name)==key { index=i; break }
+        }
+        if (index<prior.len())==enabled { result.paths.push(path.clone()); continue }
+        let next = prior.clone()
+        if enabled { next.push(tag.clone()) }
+        else { let _ = next.remove(index) ?? { continue } }
+        if !write_tags(path,next) { result.error="Cannot write tags on $path"; break }
+        record(mut result,path,"",.Some(move prior))
+    }
+    move result
+}
+
 pub fn change(op: Operation) -> Change needs { std.os.Libc, Darwin, std.sys.Fs } {
     match op {
         .NewFolder(dir) => new_folder(dir)
@@ -307,26 +330,19 @@ pub fn change(op: Operation) -> Change needs { std.os.Libc, Darwin, std.sys.Fs }
             }
             move result
         }
-        .SetTag { paths, tag, enabled } => {
-            // Edit each file's current set on the serial worker. Applying a tag
-            // to a mixed selection must preserve its other, possibly unknown tags.
-            let result = Change {}
+        .SetTag { paths, tag, enabled } => set_tag(paths,tag,enabled)
+        .ToggleTag { paths, tag } => {
+            // A click before counts arrive still belongs to this selection.
+            // Determine its direction on the same serial queue as prior edits.
             let key = std.text.ascii_lower_str(tag.name)
-            for path in paths {
-                if !valid_source(path) { result.error = "Invalid source"; break }
-                let prior = read_tags(path)
-                let index = prior.len()
-                for i in 0..prior.len() {
-                    if std.text.ascii_lower_str(prior[i].name)==key { index=i; break }
-                }
-                if (index<prior.len())==enabled { result.paths.push(path.clone()); continue }
-                let next = prior.clone()
-                if enabled { next.push(tag.clone()) }
-                else { let _ = next.remove(index) ?? { continue } }
-                if !write_tags(path,next) { result.error="Cannot write tags on $path"; break }
-                record(mut result,path,"",.Some(move prior))
-            }
-            move result
+            let enable = for path in paths {
+                if !valid_source(path) { return Change { error: "Invalid source" } }
+                let present = for item in read_tags(path) {
+                    if std.text.ascii_lower_str(item.name)==key { break true }
+                } else { false }
+                if !present { break true }
+            } else { false }
+            set_tag(paths,tag,enable)
         }
         .Tags { paths, tags } => {
             let result = Change {}

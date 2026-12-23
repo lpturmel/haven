@@ -136,6 +136,11 @@ fn settings_page(s:Workspace,mut v:Surface,c:hemlock.ink.Canvas) needs { hemlock
     c.restore()
 }
 
+fn Workspace.prepare_viewport(mut s:Workspace,room:f32,bottom:f32,mode:u32) {
+    s.grid_cols = haven_views.grid_columns(room,10.0,s.prefs.grid_icon_size+48.0).to_u32()
+    s.rows_height = bottom - if mode == 1 { 119.0 } else { 91.0 }
+}
+
 fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Cache) needs { hemlock.ink.Graphics, haven_files.Darwin } {
     let rail = s.prefs.sidebar_width
     let visible = s.sidebar
@@ -151,10 +156,14 @@ fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Ca
     let plan = haven_views.panel(mode,home,false,s.prefs.preview_visible,s.order.is_empty(),s.loading,!s.tabs[s.active].filter.is_empty(),!s.listing.error.is_empty())
     let pw = std.num.min(s.prefs.preview_width,width-270.0)
     let room = if plan.preview==1 { width-pw-plan.splitter } else if mode==3 { 230.0f32 } else { width }
-    s.grid_cols = haven_views.grid_columns(room,10.0,s.prefs.grid_icon_size+48.0).to_u32()
-    s.rows_height = bottom - if mode == 1 { 119.0 } else { 91.0 }
+    s.prepare_viewport(room,bottom,mode)
     let limit = s.max_scroll()
-    if !home { s.tabs[s.active].offset = std.num.clamp(s.tabs[s.active].offset,0.0f32,limit) }
+    if s.reveal_after_layout {
+        s.tabs[s.active].offset = 0.0
+        s.reveal_row()
+        s.reveal_after_layout = false
+    }
+    if !home && !s.loading { s.tabs[s.active].offset = std.num.clamp(s.tabs[s.active].offset,0.0f32,limit) }
     if visible { sidebar(s,mut v,c,rail) }
     panel(c,left-1.0,6.0,width+2.0,v.height-12.0,10.0,CARD,0xffffff14)
     strip(s,mut v,c,chrome,left)

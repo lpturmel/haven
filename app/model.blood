@@ -166,6 +166,8 @@ struct Workspace {
     rename_listing: u64 = 0
     invalidate_images: bool = false
     tag_edit: TagEdit = TagEdit {}
+    tag_reads: TagReads = TagReads {}
+    reveal_after_layout: bool = false
     matches:Vec<haven_files.FuzzyMatch> = []
     command_id: u64 = 0
     resolution: u64 = 0
@@ -303,6 +305,10 @@ fn breadcrumbs(path: str) -> Vec<str> {
 
 fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.request += 1
+    jobs.cancel_tags()
+    if s.field == .Tags { s.tag_edit.waiting = true }
+    s.reveal_after_layout = false
+    s.tag_reads = TagReads {}
     let path = s.tabs[s.active].path.clone()
     s.crumbs = breadcrumbs(path)
     s.preview_id += 1
@@ -341,6 +347,8 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
         s.prepare_columns()
         s.pending.push(listing.reveal_file.clone())
     }
+    s.tag_reads = TagReads {}
+    if listing.deferred_tags { s.tag_reads.ready = Vec.zeroed_u8(listing.entries.len()) }
     s.listing = move listing
     s.loading = false
     s.project()
@@ -350,6 +358,17 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
         let count = s.count()
         s.tabs[s.active].selected.select(count, 0, .Only)
     }
+    // A watcher refresh can replace an outstanding deferred read with
+    // an eagerly loaded listing, even while the editor is open.
+    if s.field == .Tags && s.tag_edit.waiting {
+        let remaining = s.selected_paths()
+        if remaining.len() != s.tag_edit.paths.len() {
+            // A changed selection invalidates the open editor.
+            s.tag_edit = TagEdit {}
+            s.field = .None
+        } else { s.tag_status() }
+    }
+    s.reveal_after_layout = revealing
     if revealing || s.tabs[s.active].view == 3 { s.reveal_row() }
 }
 

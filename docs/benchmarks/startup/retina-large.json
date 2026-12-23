@@ -1,0 +1,25 @@
+{
+  "backingScale": 2,
+  "differences": [
+    {
+      "changedPixels": 0,
+      "height": 1560,
+      "run": 1,
+      "view": "list",
+      "width": 2480
+    }
+  ],
+  "display": 1,
+  "executableBytes": {
+    "baseline": 1069840,
+    "candidate": 1053808
+  },
+  "extraFiles": 10000,
+  "medians": [],
+  "overflowTabs": 20,
+  "pairedCaptures": true,
+  "runs": 1,
+  "samples": [],
+  "settleMs": 2000,
+  "warmups": 0
+}

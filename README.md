@@ -13,7 +13,7 @@ scripts/bundle-macos.sh
 open -n --env HAVEN_STATE_DIR="$(mktemp -d)" target/bundle/Haven.app
 ```
 
-The release build uses size optimization and full link-time optimization. The bundle is signed locally. The command above starts an isolated session. Launch normally to use the saved session under Application Support. See [the implementation and measurements](docs/HEMLOCK.md) for details.
+The release build uses size optimization and full link-time optimization. The bundle is signed locally. The command above starts an isolated session. Launch normally to use the saved session under Application Support. See [startup CPU and memory measurements](docs/STARTUP.md) and [how Haven renders with Metal](docs/HEMLOCK.md).
 
 The bundle uses `assets/AppIcon.icns` for Finder and the Dock. The 1024×1024
 master is `assets/AppIcon.png`. It is full-bleed, opaque square artwork: macOS

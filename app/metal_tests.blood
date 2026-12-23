@@ -137,14 +137,16 @@ priv fn FrameScene.draw(mut scene:FrameScene, spec:FrameCase, c:hemlock.ink.Canv
 // both backends always see the same immutable, populated image cache.
 priv fn frame_icons(icons:hemlock.ink.Cache, path:str)
     needs { hemlock.ink.Graphics, std.tasks.Tasks } {
-    let c = hemlock.ink.begin(0, 328, 328, 1312, 1.0)
-    defer c.end()
     let warmed = true
     scope {
         let worker = fork { icons.serve() }
         for kind in ["public.folder", "txt", "bmp"] {
-            let sizes = if kind=="bmp" { [72.0f32,328.0f32] } else { [16.0f32,72.0f32] }
-            for size in sizes {
+            for (size,scale) in [(16.0f32,1.0f64),(18.0,1.0),(72.0,1.0),(128.0,1.0),
+                (18.0,2.0),(72.0,2.0),(128.0,2.0),(328.0,1.0)] {
+                if kind=="bmp" && (scale!=1.0 || (size!=72.0 && size!=328.0)) { continue }
+                if kind!="bmp" && size==328.0 { continue }
+                let c = hemlock.ink.begin(0, 328, 328, 1312, scale)
+                defer c.end()
                 c.clear()
                 if kind=="bmp" { icons.image(c, path, 0.0, 0.0, size, size) }
                 else { icons.type_icon(c, kind, 0.0, 0.0, size) }
@@ -155,7 +157,7 @@ priv fn frame_icons(icons:hemlock.ink.Cache, path:str)
                 }
                 if kind=="bmp" { icons.image(c, path, 0.0, 0.0, size, size) }
                 else { icons.type_icon(c, kind, 0.0, 0.0, size) }
-                let middle = (size*0.5).to_u64()
+                let middle = (size.to_f64()*scale*0.5).to_u64()
                 let pixel = [0u32]
                 c.read_pixels(middle, middle, mut pixel)
                 if !completed || pixel[0] == 0 { warmed = false }
@@ -266,7 +268,7 @@ priv fn frame_case(spec:FrameCase, icons:hemlock.ink.Cache) -> u64
                     if c.gpu_ok() { break }
                     if recycled {
                         assert win.gpu_capacity() < 268435456
-                        assert win.reserve_gpu(win.gpu_capacity()*2)
+                        assert win.replace_gpu(win.gpu_capacity()*2)
                     }
                     hemlock.ink.reset_gpu(win.gpu_buffer(), win.gpu_capacity())
                     recycled = true
@@ -307,6 +309,7 @@ test "Metal frame parity and completed render time" {
         frame_picture(picture)
         let icons = hemlock.ink.Cache.new()
         frame_icons(icons, picture)
+        let misses = icons.misses()
         let changed = 0u64
         for spec in [
             FrameCase { name:"list" },
@@ -323,6 +326,7 @@ test "Metal frame parity and completed render time" {
         ] {
             changed += frame_case(spec, icons)
         }
+        assert icons.misses() == misses
         icons.release()
         assert changed == 0
     }
