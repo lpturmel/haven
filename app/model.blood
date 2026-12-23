@@ -35,6 +35,10 @@ enum Action {
     UnpinStart(u64)
     UnpinSidebar(u64)
     Recent(u64)
+    ToggleTag(u64)
+    TagColor(u64)
+    DialogBody
+    Cancel
     Sidebar
     Preview
     SplitSidebar
@@ -159,6 +163,7 @@ struct Workspace {
     rename_command: u64 = 0
     rename_listing: u64 = 0
     invalidate_images: bool = false
+    tag_edit: TagEdit = TagEdit {}
     matches:Vec<haven_files.FuzzyMatch> = []
     command_id: u64 = 0
     resolution: u64 = 0
@@ -210,6 +215,7 @@ fn Workspace.reset_ui(mut s: Workspace) {
     s.rename_listing = 0
     s.rename_command = 0
     s.pending.clear()
+    s.tag_edit=TagEdit {}
     s.matches.clear()
     s.adjacent = haven_files.Listing {}
     s.field = .None

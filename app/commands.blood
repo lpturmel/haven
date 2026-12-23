@@ -91,11 +91,11 @@ fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
         .Editor => s.prefs.editor_command.clone()
         .Terminal => s.prefs.terminal_app.clone()
         .Tags => {
-            let names:Vec<str> = []
-            if t.selected.cursor is .Some(i) && i < s.count() {
-                for tag in s.listing.entries[s.order[i.to_u64()].to_u64()].tags { names.push(tag.name.clone()) }
-            }
-            std.text.join(names,", ")
+            let paths = s.selected_paths()
+            if paths.is_empty() { return }
+            s.tag_edit=TagEdit { paths:move paths }
+            s.tag_status()
+            ""
         }
         _ => ""
     }
@@ -180,7 +180,11 @@ fn Workspace.confirm(mut s:Workspace,jobs:haven_files.Jobs) {
         }
         .Rename => {
             let paths = s.selected_paths()
-            if paths.len()==1 { s.change(jobs,.Rename { path:paths[0].clone(),name:move value }) }
+            if paths.len()==1 {
+                let reason=haven_files.validate_name(value)
+                if !reason.is_empty() { s.field=.Rename; s.message=move reason; return }
+                if haven_files.basename(paths[0])!=value { s.change(jobs,.Rename { path:paths[0].clone(),name:move value }) }
+            }
         }
         .Bulk => {
             let paths = s.selected_paths()
@@ -192,19 +196,8 @@ fn Workspace.confirm(mut s:Workspace,jobs:haven_files.Jobs) {
             jobs.submit(.RenameMany { id:s.command_id,paths:move paths,spec:s.bulk.clone() })
         }
         .Tags => {
-            let tags:Vec<haven_files.Tag> = []
-            for part in value.split(",") {
-                let name = part.trim()
-                if name.is_empty() { continue }
-                let color = "None"
-                let known = false
-                for tag in s.prefs.tags { if tag.name == name { color = tag.color.clone(); known = true } }
-                let tag = haven_files.Tag { name:move name,color:move color }
-                if !known { s.prefs.tags.push(tag.clone()); s.changed = true }
-                tags.push(move tag)
-            }
-            let paths = s.selected_paths()
-            s.change(jobs,.Tags { paths:move paths,tags:move tags })
+            s.field = .Tags
+            s.add_tag(jobs,value)
         }
         _ => {}
     }
@@ -325,13 +318,13 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             let undo = s.undo.pop() ?? { return }
             s.change(jobs,.Undo(move undo))
         }
-        .PinFolder | .PinStart | .RunTerminal | .RunEditor | .Reveal | .Info => {
+        .Info => { s.prefs.preview_visible=true; s.changed=true; s.peek(jobs) }
+        .PinFolder | .PinStart | .RunTerminal | .RunEditor | .Reveal => {
             let paths = s.selected_paths()
             let path = paths.get(0) ?? dir.clone()
             if path.is_empty() { return }
             if a==.PinFolder { flip(mut s.prefs.sidebar_pins,path); s.changed=true }
             else if a==.PinStart { flip(mut s.prefs.start_pins,path); s.changed=true }
-            else if a==.Info { s.message=path.clone() }
             else {
                 let mode = if a==.RunTerminal { "Terminal" } else if a==.RunEditor { "Editor" } else { "Reveal" }
                 let app = if a==.RunTerminal { s.prefs.terminal_app.clone() } else { s.prefs.editor_command.clone() }

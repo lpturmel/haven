@@ -1,0 +1,154 @@
+namespace haven
+
+struct TagEdit {
+    paths: Vec<str> = []
+    counts: Map<str,u64> = Map.new()
+    offset: f32 = 0.0
+    color: u64 = 5
+}
+
+fn tag_swatch(i:u64) -> str {
+    ["None","Red","Orange","Yellow","Green","Blue","Purple","Gray"][i].clone()
+}
+
+fn Workspace.tag_status(mut s:Workspace) {
+    let selection=s.tabs[s.active].selected
+    for i in 0..s.order.len() {
+        if !selection.has(i.to_u32()) { continue }
+        for tag in s.listing.entries[s.order[i].to_u64()].tags {
+            let key=std.text.ascii_lower_str(tag.name)
+            let count=s.tag_edit.counts.get(key) ?? 0u64
+            s.tag_edit.counts.insert(move key,count+1)
+        }
+    }
+}
+
+fn Workspace.apply_tag(mut s:Workspace,jobs:haven_files.Jobs,tag:haven_files.Tag,enabled:bool) {
+    if s.field!=.Tags || s.tag_edit.paths.is_empty() { return }
+    let count=if enabled { s.tag_edit.paths.len() } else { 0u64 }
+    s.tag_edit.counts.insert(std.text.ascii_lower_str(tag.name), count)
+    s.change(jobs,.SetTag { paths:s.tag_edit.paths.clone(), tag:tag.clone(), enabled })
+    s.dirty=true
+}
+
+fn Workspace.add_tag(mut s:Workspace,jobs:haven_files.Jobs,value:str) {
+    let name=value.trim()
+    if name.is_empty() || name.contains("\n") || name.contains("\r") { return }
+    let key=std.text.ascii_lower_str(name)
+    let chosen=haven_files.Tag { name: move name, color:tag_swatch(s.tag_edit.color) }
+    let known=false
+    for item in s.prefs.tags {
+        if std.text.ascii_lower_str(item.name)==key { chosen=item.clone(); known=true; break }
+    }
+    if !known { s.prefs.tags.push(chosen.clone()); s.changed=true }
+    s.apply_tag(jobs,chosen,true)
+    s.editor=hemlock.Editor {}
+}
+
+fn Workspace.toggle_tag(mut s:Workspace,jobs:haven_files.Jobs,i:u64) {
+    if i>=s.prefs.tags.len() { return }
+    let tag=s.prefs.tags[i].clone()
+    let count=s.tag_edit.counts.get(std.text.ascii_lower_str(tag.name)) ?? 0u64
+    let add=count!=s.tag_edit.paths.len()
+    s.apply_tag(jobs,tag,add)
+}
+
+fn dialog_frame(mut v:Surface,c:hemlock.ink.Canvas,w:f32,h:f32) -> f32 needs { hemlock.ink.Graphics } {
+    c.fill(0.0,0.0,v.width,v.height,0.0,0x00000073)
+    v.hit(.Idle,0.0,0.0,v.width,v.height)
+    let x=((v.width-w)*0.5).round()
+    c.panel(x,90.0,w,h,12.0,0x2a2a30ff,0xffffff14)
+    v.hit(.DialogBody,x,90.0,w,h)
+    x
+}
+
+fn tag_dialog(s:Workspace,mut v:Surface,c:hemlock.ink.Canvas) needs { hemlock.ink.Graphics } {
+    let n=s.prefs.tags.len()
+    let rows=std.num.min(260.0f32,n.to_f32()*28.0)
+    let left=dialog_frame(mut v,c,360.0,rows+154.0)+13.0
+    let selected=s.tag_edit.paths.len()
+    let label=if selected==1 { "“${haven_files.basename(s.tag_edit.paths[0])}”" } else { "$selected items" }
+    c.text("Tags for $label",left,113.0,334.0,14.0,600,TEXT)
+    let top=132.0f32
+    v.scroll(5,left,top,334.0,rows)
+    c.clip(left,top,334.0,rows)
+    v.tree.push_clip(hemlock.Rect.xywh(left,top,334.0,rows))
+    let span=hemlock.visible_rows(n.to_u32(),s.tag_edit.offset,rows,28.0,0)
+    for i in span.first.to_u64()..span.end.to_u64() {
+        let item=s.prefs.tags[i]
+        let cy=top+i.to_f32()*28.0-s.tag_edit.offset+14.0
+        v.button(c,.ToggleTag(i),left,cy-14.0,334.0,28.0,6.0,0)
+        let count=s.tag_edit.counts.get(std.text.ascii_lower_str(item.name)) ?? 0u64
+        if count==selected { glyph(c,"check",left+10.0,cy,13,BLUE) }
+        else if count>0 { for dot in 0..3 { c.fill(left+11.0+dot.to_f32()*4.0,cy-1.0,2.0,2.0,1.0,BLUE) } }
+        c.fill(left+34.0,cy-5.0,10.0,10.0,5.0,if item.color=="None" { FAINT } else { tag_color(item.color) })
+        c.text(item.name,left+54.0,cy,270.0,13.0,400,TEXT)
+    }
+    c.restore()
+    v.tree.pop_clip()
+    let split=top+rows+8.0
+    c.fill(left,split,334.0,1.0,0.0,RULE)
+    c.panel(left,split+9.0,334.0,34.0,7.0,FIELD,ACTIVE)
+    glyph(c,"tag",left+11.0,split+26.0,15,FAINT)
+    if s.editor.text.is_empty() { c.text("New tag name…",left+34.0,split+26.0,288.0,13.0,400,FAINT) }
+    field_text(s,c,left+34.0,split+26.0,288.0)
+    for i in 0..8 {
+        let x=left+i.to_f32()*26.0
+        let y=split+51.0
+        v.hit(.TagColor(i),x,y,20.0,20.0)
+        c.fill(x,y,20.0,20.0,10.0,if i==0 { HOVER } else { tag_color(tag_swatch(i)) })
+        if i==s.tag_edit.color { c.border(x,y,20.0,20.0,10.0,2.0,TEXT) }
+    }
+    c.text("Tags are native Finder tags (visible in Finder and Spotlight).",left,split+87.0,334.0,11.0,400,FAINT)
+}
+
+fn rename_dialog(s:Workspace,mut v:Surface,c:hemlock.ink.Canvas) needs { hemlock.ink.Graphics } {
+    let err=!s.message.is_empty()
+    let extra=if err { 26.0f32 } else { 0.0f32 }
+    let x=dialog_frame(mut v,c,440.0,137.0+extra)+17.0
+    let cursor=s.tabs[s.active].selected.cursor ?? std.u32.MAX
+    let name=if cursor<s.count() { s.listing.entries[s.order[cursor.to_u64()].to_u64()].name.clone() } else { "" }
+    c.text("Rename “$name”",x,117.0,406.0,14.0,600,TEXT)
+    c.panel(x,138.0,406.0,34.0,7.0,FIELD,if err { 0xff453aff } else { ACTIVE })
+    glyph(c,"pencil",x+11.0,155.0,15,FAINT)
+    field_text(s,c,x+34.0,155.0,360.0)
+    if err { c.text(s.message,x,190.0,406.0,12.0,400,0xff453aff) }
+    let y=182.0+extra
+    v.button(c,.Cancel,x+246.0,y,73.0,28.0,6.0,POP)
+    center(c,"Cancel",x+282.0,y+14.0,69.0,13.0,400,TEXT)
+    v.button(c,.Pick(0),x+327.0,y,79.0,28.0,6.0,0x0a84ffff)
+    center(c,"Rename",x+366.0,y+14.0,75.0,13.0,400,0xffffffff)
+}
+
+test "setting a common tag preserves per-file tags, spelling and colors and can be undone" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin } {
+        let dir=std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home=dir.path()
+        let a=haven_files.join(home,"one")
+        let b=haven_files.join(home,"two")
+        std.sys.write_text(a,"a") ?? { assert false }
+        std.sys.write_text(b,"b") ?? { assert false }
+        assert haven_files.write_tags(a,[haven_files.Tag { name:"Personal",color:"Orange" }])
+        assert haven_files.write_tags(b,[haven_files.Tag { name:"Red",color:"Red" }])
+        let s=restore(haven_files.AppState { tags:haven_files.default_tags() },home,[home.clone()])
+        let jobs=haven_files.Jobs.at(home,haven_files.join(home,"state.json"))
+        s.accept(0,haven_files.snapshot(home,false))
+        s.tabs[0].selected.all(2)
+        s.edit(jobs,.Tags)
+        assert s.tag_edit.counts.lookup("red")==.Some(1)
+        s.add_tag(jobs,"red")
+        assert s.prefs.tags.len()==7 && s.tag_edit.counts.lookup("red")==.Some(2)
+        jobs.stop()
+        jobs.release()
+        let result=haven_files.change(.SetTag { paths:[a.clone(),b.clone()],tag:s.prefs.tags[0].clone(),enabled:true })
+        assert result.error.is_empty()
+        let tags=haven_files.read_tags(a)
+        assert tags.len()==2 && tags[0].name=="Personal" && tags[0].color=="Orange"
+        assert tags[1].name=="Red" && tags[1].color=="Red"
+        assert haven_files.read_tags(b).len()==1
+        let undone=haven_files.change(.Undo(move result.undo))
+        assert undone.error.is_empty()
+        assert haven_files.read_tags(a).len()==1 && haven_files.read_tags(b)[0].name=="Red"
+    }
+}

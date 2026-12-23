@@ -42,6 +42,7 @@ fn shortcut(e:hemlock.native.Event,active:u64,n:u64) -> Action {
 
 fn Workspace.dismiss(mut s:Workspace,jobs:haven_files.Jobs) {
     if s.field == .Search { jobs.cancel_find(); s.matches.clear() }
+    if s.field == .Tags { s.tag_edit=TagEdit {} }
     if s.field == .Filter {
         s.editor = hemlock.Editor {}
         s.edited(jobs)
@@ -190,7 +191,9 @@ fn Workspace.destination(s:Workspace,action:Action) -> str {
 fn wheel(mut s:Workspace,v:Surface,scroll:u64,e:hemlock.native.Event,settings:bool) {
     let dy=e.dy.to_f32()
     if settings { s.settings_offset=std.num.clamp(s.settings_offset-dy,0.0f32,172.0f32) }
-    else if scroll==3 {
+    else if s.field==.Tags {
+        if scroll==5 { s.tag_edit.offset=std.num.clamp(s.tag_edit.offset-dy,0.0f32,std.num.max(0.0f32,s.prefs.tags.len().to_f32()*28.0-260.0)) }
+    } else if scroll==3 {
         let count=s.tabs.len().to_f32()
         let delta = if e.dx!=0.0 { e.dx.to_f32() } else { dy }
         let limit = std.num.min(0.0f32,s.strip_view-count*104.0+4.0)
@@ -277,6 +280,10 @@ fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_f
     s.mx=x
     s.my=y
     s.drag=a
+    if a==.DialogBody { return }
+    if a==.Cancel { s.dismiss(jobs); return }
+    if a is .TagColor(i) { s.tag_edit.color=i; s.dirty=true; return }
+    if a is .ToggleTag(i) { s.toggle_tag(jobs,i); return }
     if a is .BulkOption(i) { s.bulk_option(i); return }
     if a is .Pick(i) { if modal(s.field) && s.choices()==0 { s.confirm(jobs); s.dirty=true } else { s.choose(jobs,i,win) }; return }
     if !s.menu.is_empty() || modal(s.field) { s.drag=.Idle; s.dismiss(jobs); return }

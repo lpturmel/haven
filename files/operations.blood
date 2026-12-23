@@ -10,6 +10,7 @@ pub enum Operation {
     Duplicate(Vec<str>)
     Trash(Vec<str>)
     Tags { paths: Vec<str>, tags: Vec<Tag> }
+    SetTag { paths: Vec<str>, tag: Tag, enabled: bool }
     Undo(Undo)
 }
 
@@ -295,6 +296,27 @@ pub fn change(op: Operation) -> Change needs { std.os.Libc, Darwin, std.sys.Fs }
                 let landed = trash_item(path)
                 if landed.is_empty() { result.error = "Cannot move $path to Trash"; break }
                 record(mut result, landed, path, .None)
+            }
+            move result
+        }
+        .SetTag { paths, tag, enabled } => {
+            // Edit each file's current set on the serial worker. Applying a tag
+            // to a mixed selection must preserve its other, possibly unknown tags.
+            let result = Change {}
+            let key = std.text.ascii_lower_str(tag.name)
+            for path in paths {
+                if !valid_source(path) { result.error = "Invalid source"; break }
+                let prior = read_tags(path)
+                let index = prior.len()
+                for i in 0..prior.len() {
+                    if std.text.ascii_lower_str(prior[i].name)==key { index=i; break }
+                }
+                if (index<prior.len())==enabled { result.paths.push(path.clone()); continue }
+                let next = prior.clone()
+                if enabled { next.push(tag.clone()) }
+                else { let _ = next.remove(index) ?? { continue } }
+                if !write_tags(path,next) { result.error="Cannot write tags on $path"; break }
+                record(mut result,path,"",.Some(move prior))
             }
             move result
         }
