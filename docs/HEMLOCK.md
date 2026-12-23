@@ -52,3 +52,19 @@ On Apple silicon with Rust 1.100.0, Blood 0.0.19 and Hemlock `4731dfa`, these ar
 | Mixed | 133.125 → 100.656 | 133.566 → 99.033 | 602,384 → 374,684 | 2 → 0 |
 
 All five fixtures produced identical ordered payloads and texture batches. List, grid and palette scenes retained 36.6–38.3% less Rust heap. The 15-command tooltip paid an additional 0.136 µs to record and 0.025 µs to replay. This benchmark measures the scheduler in isolation. See the application comparison for end-to-end measurements.
+
+## Application measurements
+
+The release at `d563f65` used the same Apple silicon Mac and Rust 1.100.0 as the original `e158d78`. The signed executable shrank from 32,845,424 to 26,353,792 bytes (19.8%). Stripping and signing the original in the same way gave 28,012,752 bytes, so the difference after equal stripping was 5.9%. Size changes include the code, dependency features, release profile and packaging.
+
+The seven paired window captures matched byte for byte. Across List, Grid, Columns, Home, Settings, narrow List and a 20-tab strip there were zero differences in 5,190,400 pixels. Both bundles used the same synthetic folder. The comparisons include the entire window and exclude the desktop. They do not cover every application state.
+
+For the following measurements, stage the two signed bundles in sibling folders on the same volume and use `--runs 9` in the two metrics commands above. Each cell gives the original median followed by Hemlock's.
+
+| Workload | Window visible (ms) | Resident memory (MiB) | Physical footprint (MiB) | Process CPU (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| List | 354.6 → 357.1 | 102.61 → 101.92 | 54.44 → 53.94 | 244.8 → 246.0 |
+| 20 tabs | 333.1 → 332.8 | 103.23 → 101.52 | 49.64 → 48.20 | 252.8 → 249.2 |
+| 10,000 extra files | 407.9 → 379.3 | 117.95 → 111.86 | 68.88 → 62.31 | 547.1 → 485.0 |
+
+These runs were on a busy development machine. The memory reduction was most visible in large directories. Window timing varied enough that a general startup improvement is unproven. In a separate seven-pair run using the original checkout and a temporary bundle directory, the new build took 14–21 ms longer to appear. Repeating with both apps in neighboring directories gave the table above. The optional 120 ms highlighting budget also varied with load, taking 136 ms in one run and 76 ms in a later run. Keep the raw JSON reports for any new comparison.
