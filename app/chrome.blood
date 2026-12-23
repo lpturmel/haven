@@ -46,7 +46,7 @@ fn Surface.button(mut v: Surface, c: hemlock.ink.Canvas, a: Action, x: f32, y: f
 }
 
 fn glyph(c: hemlock.ink.Canvas, name: str, x: f32, cy: f32, size: u32, color: u32) needs { hemlock.ink.Graphics } {
-    let px = (size.to_f64() * c.scale).to_u32()
+    let px = (size.to_f64() * c.device_scale()).to_u32()
     let hex = mask(name, px)
     if !hex.is_empty() { c.mask(hex, x, cy - size.to_f32() * 0.5, px, color) }
 }
@@ -142,6 +142,10 @@ fn sidebar(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, w:f32) needs { heml
             for i in 0..s.volumes.len() {
                 let disk = s.volumes[i]
                 rail_row(mut v,c,.Drive(i),disk.name,"hard-drive",0,y,w,disk.mount==path)
+                if disk.ejectable {
+                    v.button(c,.Eject(i),w-34.0,y-10.0,20.0,20.0,4.0,0)
+                    glyph(c,"eject",w-30.0,y,13,DIM)
+                }
                 y += 29.0
             }
             y -= 1.0
@@ -207,6 +211,10 @@ fn breadcrumb_bar(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, start:f32, w
     let editing = s.field == .Path
     panel(c,start,54.0,width,30.0,7.0,FIELD,if editing { BLUE } else { ACTIVE })
     if editing { field_text(s,c,start+9.0,69.0,width-18.0); return }
+    if !s.tabs[s.active].tag.is_empty() {
+        c.text(s.tabs[s.active].tag,start+9.0,69.0,width-18.0,13.0,500,TEXT)
+        return
+    }
     let n = s.crumbs.len()
     if n == 0 { c.text("Home",start+9.0,69.0,width-18.0,13.0,500,TEXT); return }
     let widths: Vec<f32> = []

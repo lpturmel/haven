@@ -8,6 +8,7 @@ pub struct Entry {
     is_package: bool = false
     is_symlink: bool = false
     hidden: bool = false
+    modified_nsec: u32 = 0
     size: u64 = 0
     modified: i64 = 0
     created: i64 = 0
@@ -20,6 +21,7 @@ pub fn Entry.is_navigable(e: Entry) -> bool { e.is_dir && !e.is_package }
 pub struct Listing {
     stamp: i64 = 0
     available: u64 = 0
+    reveal_file: str = ""
     entries: Vec<Entry> = []
     error: str = ""
 }
@@ -52,7 +54,8 @@ priv fn metadata(dir: std.os.DirFd, path: str, name: str) -> Option<Entry> needs
     if linked { st = dir.fstatat(name, 0) ?? st }
     let folder = (std.sys.stat_mode(st) & 0xf000) == 0x4000
     let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
-    let born = std.sys.stat_birth(st) ?? std.sys.stat_mtime(st)
+    let changed = std.sys.stat_mtime(st)
+    let born = std.sys.stat_birth(st) ?? changed
     .Some(Entry {
         name: name.clone()
         path: join(path, name)
@@ -63,7 +66,8 @@ priv fn metadata(dir: std.os.DirFd, path: str, name: str) -> Option<Entry> needs
         is_symlink: linked
         is_dir: folder
         size: if folder { 0 } else { std.num.max(0i64, std.sys.stat_size(st)).to_u64() }
-        modified: std.sys.stat_mtime(st).sec
+        modified: changed.sec
+        modified_nsec: changed.nsec.to_u32()
         created: born.sec
     })
 }
@@ -139,6 +143,7 @@ priv fn unpack(dir: std.os.DirFd, root: str, data: [u8], count: u64,
                 size: if kind == 2 { 0 } else { std.bytes.load_u64_le(data, off + 72) }
                 created: std.bytes.load_i64_le(data, off + 36)
                 modified: std.bytes.load_i64_le(data, off + 52)
+                modified_nsec: std.bytes.load_u32_le(data, off + 60)
             }
             out.push(move entry)
         }
@@ -164,12 +169,38 @@ priv fn bulk(path: str, show_hidden: bool) -> Option<Listing> needs { std.os.Lib
 }
 
 pub fn snapshot(path: str, show_hidden: bool) -> Listing needs { std.os.Libc, Darwin, std.sys.Fs } {
-    let stamp = dir_stamp(path)
+    snapshot_at(path, show_hidden, dir_stamp(path))
+}
+
+priv fn snapshot_at(path: str, show_hidden: bool, stamp: i64) -> Listing needs { std.os.Libc, Darwin } {
     let listing = bulk(path, show_hidden) ?? list_dir(path, show_hidden)
     listing.stamp = stamp
     listing.available = available_space(path) ?? 0u64
     if listing.entries.len() <= 400 {
         for item in mut listing.entries { item.tags = read_tags(item.path) }
+    }
+    move listing
+}
+
+/// Keep the requested filename, including the name of a symlink to a file.
+/// Opening a hidden file reveals that row without exposing its siblings.
+priv fn list_location(path: str, show_hidden: bool) -> Listing needs { std.os.Libc, Darwin, std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? { return snapshot_at(path, show_hidden, -1) }
+    if st.kind is .Dir { return snapshot_at(path, show_hidden, st.modified.ns) }
+    let folder = parent(path)
+    let listing = snapshot(folder, show_hidden)
+    if !listing.error.is_empty() { return move listing }
+    listing.reveal_file = path.clone()
+    if !show_hidden {
+        let dir = std.os.DirFd.open_dir(folder) ?? { return move listing }
+        defer dir.close_quiet()
+        if metadata(dir, folder, basename(path)) is .Some(item) {
+            if item.hidden {
+                item.tags = read_tags(item.path)
+                listing.entries.push(move item)
+                listing.entries.sort_by { a, b => by_name(a, b) }
+            }
+        }
     }
     move listing
 }

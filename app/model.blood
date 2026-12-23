@@ -8,7 +8,6 @@ enum Field {
     Palette
     Search
     Rename
-    Folder
     Tags
     Bulk
     Terminal
@@ -33,6 +32,8 @@ enum Action {
     Drive(u64)
     Tag(u64)
     Pin(u64)
+    UnpinStart(u64)
+    UnpinSidebar(u64)
     Recent(u64)
     Sidebar
     Preview
@@ -75,6 +76,7 @@ enum Action {
     FoldersFirst
     PinStart
     Pick(u64)
+    BulkOption(u64)
     Info
     OpenTab
 }
@@ -108,7 +110,7 @@ priv fn folder(path: str, prefs: haven_files.AppState) -> Tab {
 }
 
 fn Tab.title(t: Tab) -> str {
-    if t.path.is_empty() { "Home" }
+    if !t.tag.is_empty() { t.tag.clone() } else if t.path.is_empty() { "Home" }
     else if t.path == "/" { "Macintosh HD" }
     else { haven_files.basename(t.path) }
 }
@@ -148,10 +150,15 @@ struct Workspace {
     drag: Action = .Idle
     completions: Vec<haven_files.Candidate> = []
     completion_id: u64 = 0
+    typed_at:u64 = 0
+    typeahead:str = ""
+    bulk_index:u64 = 0
     bulk: haven_files.BulkRename = haven_files.BulkRename {}
     undo: Vec<haven_files.Undo> = []
     pending: Vec<str> = []
-    rename_after: bool = false
+    rename_command: u64 = 0
+    rename_listing: u64 = 0
+    invalidate_images: bool = false
     matches:Vec<haven_files.FuzzyMatch> = []
     command_id: u64 = 0
     resolution: u64 = 0
@@ -174,7 +181,7 @@ fn restore(move prefs: haven_files.AppState, home: str, args: [str]) -> Workspac
         for path in prefs.session.tabs { tabs.push(folder(path ?? "", prefs)) }
     }
     if tabs.is_empty() { tabs.push(folder("", prefs)) }
-    let active = std.num.min(prefs.session.active, tabs.len() - 1)
+    let active = if args.is_empty() { std.num.min(prefs.session.active, tabs.len() - 1) } else { 0u64 }
     Workspace { prefs: move prefs, tabs: move tabs, active, home: home.clone() }
 }
 
@@ -194,12 +201,24 @@ fn Workspace.preference(mut s: Workspace) {
 }
 
 fn Workspace.reset_ui(mut s: Workspace) {
+    // In-flight replies may still record undo, but must never edit the next tab.
+    s.resolution += 1
+    s.completion_id += 1
+    s.preview_id += 1
+    s.command_id += 1
+    s.command_dir = ""
+    s.rename_listing = 0
+    s.rename_command = 0
+    s.pending.clear()
+    s.matches.clear()
+    s.adjacent = haven_files.Listing {}
     s.field = .None
     s.menu.clear()
     s.completions.clear()
     s.preview = haven_files.Preview {}
     s.preview_path = ""
     s.message = ""
+    s.typeahead=""
     s.reveal = true
     s.dirty = true
 }
@@ -275,7 +294,10 @@ fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.sizes = Map.new()
     s.listing = haven_files.Listing {}
     s.loading = !path.is_empty()
-    if s.loading {
+    if !s.tabs[s.active].tag.is_empty() {
+        s.loading=true
+        jobs.submit(.Tagged { id:s.request,name:s.tabs[s.active].tag.clone() })
+    } else if s.loading {
         jobs.submit(.List { id: s.request, path: move path, show_hidden: s.prefs.show_hidden })
     }
     s.dirty = true
@@ -291,11 +313,19 @@ fn Workspace.count(s: Workspace) -> u32 { s.order.len().to_u32() }
 
 fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing) {
     if id != s.request { return }
+    let revealing = !listing.reveal_file.is_empty()
+    if revealing {
+        let dir = haven_files.parent(listing.reveal_file)
+        s.location(dir,false)
+        s.crumbs = breadcrumbs(dir)
+        s.pending.push(listing.reveal_file.clone())
+    }
     s.listing = move listing
     s.loading = false
     s.project()
     s.restore_selection(s.pending.clone())
     s.pending.clear()
+    if revealing { s.reveal_row() }
 }
 
 fn Workspace.selected_paths(s: Workspace) -> Vec<str> {

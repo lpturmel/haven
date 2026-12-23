@@ -1,0 +1,83 @@
+namespace haven_files
+
+priv fn set_fraction(path: str, nsec: i64) needs { std.os.Libc } {
+    let time = std.os.Timespec { sec: 1700000000, nsec }
+    std.os.utimens(path, std.os.FileTimes { access: time, modified: time }, 0) ?? { assert false }
+}
+
+test "same-size writes within one second invalidate a listing without touching the parent" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let file = join(root, "note")
+        std.sys.write_text(file, "old") ?? { assert false }
+        set_fraction(file, 100000000)
+        let shown = snapshot(root, false)
+        assert shown.entries.len() == 1
+        assert shown.entries[0].modified_nsec == list_dir(root, false).entries[0].modified_nsec
+        let rows: Vec<WatchRow> = [shown.entries[0].watch_row()]
+        assert !rows_changed(root, rows)
+        let fd = std.os.open(file, 1, 0) ?? { assert false; return }
+        let ok = true
+        std.os.write_all(fd, [110u8, 101, 119]) ?? { ok = false }
+        std.os.close_quiet(move fd)
+        assert ok
+        set_fraction(file, 200000000)
+        assert shown.stamp == dir_stamp(root)
+        assert rows_changed(root, rows)
+        let updated = snapshot(root, false)
+        assert updated.entries[0].modified == shown.entries[0].modified
+        assert updated.entries[0].size == shown.entries[0].size
+        assert !rows_changed(root, [updated.entries[0].watch_row()])
+    }
+}
+
+test "directory polling follows symlinks and tolerates existing broken ones" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let target = join(root, ".target")
+        std.sys.write_text(target, "a") ?? { assert false }
+        std.os.symlink(target, join(root, "alias")) ?? { assert false }
+        std.os.symlink(join(root, "absent"), join(root, "broken")) ?? { assert false }
+        let shown = snapshot(root, false)
+        assert shown.entries.len() == 2
+        let rows: Vec<WatchRow> = [shown.entries[0].watch_row(), shown.entries[1].watch_row()]
+        assert !rows_changed(root, rows)
+        std.sys.write_text(target, "longer") ?? { assert false }
+        assert rows_changed(root, rows)
+    }
+}
+
+test "list jobs reveal only the requested hidden file and preserve literal percent signs" {
+    provide { std.sys.Host, std.os.Libc, Darwin, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let file = join(root, ".a %20.txt")
+        std.sys.write_text(file, "a") ?? { assert false }
+        std.sys.write_text(join(root, ".other"), "b") ?? { assert false }
+        let jobs = Jobs.at(root, join(root, "state.json"))
+        scope {
+            let worker = fork { jobs.serve() }
+            for path in [file.clone(), "file://localhost$root/.a%20%2520.txt"] {
+                jobs.submit(.List { id: 7, path: path.clone(), show_hidden: false })
+                if jobs.wait() is .Some(.Listed { id, listing }) {
+                    assert id == 7 && listing.reveal_file == file
+                    assert listing.entries.len() == 1 && listing.entries[0].path == file
+                    assert listing.stamp == dir_stamp(root)
+                } else { assert false }
+            }
+            jobs.submit(.List { id: 8, path: root.clone(), show_hidden: false })
+            if jobs.wait() is .Some(.Listed { id, listing }) {
+                assert id == 8 && listing.reveal_file.is_empty()
+                assert listing.entries.is_empty() && listing.error.is_empty()
+            } else { assert false }
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}

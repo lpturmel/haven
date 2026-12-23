@@ -28,10 +28,12 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
         }
         .Changed { id,result } => {
             if !result.undo.is_empty() { s.undo.push(move result.undo) }
-            if !result.error.is_empty() { s.message = result.error.clone(); s.rename_after=false }
+            if !result.error.is_empty() { s.message = result.error.clone() }
             if id==s.command_id && s.command_dir==s.tabs[s.active].path {
+                s.invalidate_images = true
                 s.pending = move result.paths
                 s.load(jobs)
+                if id==s.rename_command && result.error.is_empty() { s.rename_listing=s.request }
             }
         }
         .Opened(path) => {
@@ -58,14 +60,20 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
             else if id==s.request {
                 s.accept(id,move listing)
                 s.peek(jobs)
-                if s.rename_after { s.rename_after=false; s.edit(jobs,.Rename) }
+                if id!=0 && id==s.rename_listing { s.rename_listing=0; s.edit(jobs,.Rename) }
             }
         }
         .TagRows { id,tags } => { if id==s.request { haven_files.apply_tag_rows(mut s.listing,move tags) } }
-        .Volumes(items) => s.volumes = move items
+        .Volumes(items) => {
+            if s.volumes == items { return }
+            if !s.menu.is_empty() && s.menu[0] is .Eject(i) {
+                if i>=items.len() || i>=s.volumes.len() || items[i].mount!=s.volumes[i].mount || !items[i].ejectable { s.menu.clear() }
+            }
+            s.volumes = move items
+        }
         .Preview { id,preview } => { if id==s.preview_id { s.preview = move preview } }
         .Completed { id,candidates } => { if id==s.completion_id { s.completions = move candidates } }
-        .Changes { id,stamp } => { if id==s.request && stamp!=s.listing.stamp { s.refresh(jobs) } }
+        .Changes { id, .. } => { if id==s.request { s.invalidate_images=true; s.refresh(jobs) } }
         .Error(message) => s.message = move message
         _ => { return }
     }
@@ -110,6 +118,7 @@ fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlo
     if std.sys.Env.var("HAVEN_FONT_SMOOTHING") is .Some(value) { s.prefs.font_smoothing = value=="1" }
     s.load(jobs)
     let tick = haven_files.now()
+    let disks_checked = tick
     while hemlock.native.visible(window) && !s.quit {
         if hemlock.native.refresh(mut window) { s.dirty = true }
         if settings.id!=0 && (!s.settings || !hemlock.native.visible(settings)) {
@@ -123,6 +132,7 @@ fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlo
         }
         if settings.id!=0 && hemlock.native.refresh(mut settings) { s.dirty = true }
         while jobs.poll() is .Some(reply) { s.receive(jobs,move reply) }
+        if s.invalidate_images { icons.clear(); s.invalidate_images=false }
         while icons.poll() { s.dirty = true }
         if s.dirty {
             s.dirty = false
@@ -132,9 +142,8 @@ fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlo
         let now = haven_files.now()
         if tick != now {
             tick = now
-            if !s.loading && s.tabs[s.active].tag.is_empty() && !s.tabs[s.active].path.is_empty() {
-                jobs.submit(.Changes { id:s.request,path:s.tabs[s.active].path.clone(),since:s.listing.stamp })
-            }
+            if now-disks_checked>=5 { jobs.submit(.Volumes); disks_checked=now }
+            s.watch(jobs)
             if !capture && s.changed {
                 s.snapshot()
                 jobs.submit(.SaveState(s.prefs.clone()))

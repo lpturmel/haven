@@ -122,7 +122,7 @@ fn grid(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.Cach
         let x = left+10.0+(i%layout.columns).to_f32()*layout.tile_width
         let y = origin+(i/layout.columns).to_f32()*layout.tile_height
         v.button(c,.File(i.to_u32()),x,y,layout.tile_width,layout.tile_height,8.0,if t.selected.has(i.to_u32()) { SEL } else { 0 })
-        if haven_files.is_image_ext(file.ext) { icons.image(c,file.path,x+24.0,y+14.0,side,side) }
+        if haven_files.is_image_ext(file.ext) { icons.rounded_image(c,file.path,x+24.0,y+14.0,side,side,4.0) }
         else { item_icon(icons,c,file,x+24.0,y+14.0,side) }
         let count = std.num.min(3u64,file.tags.len())
         let cy = y+side+26.0
@@ -172,7 +172,7 @@ fn preview(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.C
             }
             c.fill(left+229.0,91.0,1.0,bottom-91.0,0.0,RULE)
         } else {
-            if p.kind == "Image" { icons.image(c,item.path,left+16.0,111.0,width-32.0,224.0) }
+            if p.kind == "Image" { icons.rounded_image(c,item.path,left+16.0,111.0,width-32.0,224.0,6.0) }
             else if p.kind == "Text" {
                 c.fill(left+12.0,105.0,width-24.0,bottom-205.0,6.0,0x18181bff)
                 let span = hemlock.visible_rows(p.lines.len().to_u32(),s.preview_offset,bottom-219.0,17.0,0)

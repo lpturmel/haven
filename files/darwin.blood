@@ -67,6 +67,7 @@ pub shareable extern service Darwin {
     fn disk(path: std.ffi.CStr, @ptr mut data: [u8]) -> i32 = "statfs"
 }
 
+@derive(Eq)
 pub struct Volume {
     name: str
     mount: str

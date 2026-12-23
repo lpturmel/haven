@@ -35,7 +35,11 @@ fn start_page(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.in
         v.hit(.Drive(i),left,y,250.0,77.0)
         panel(c,left,y,250.0,77.0,8.0,POP,0xffffff14)
         icons.icon(c,d.mount,left+13.0,y+18.0,40.0)
-        c.text(d.name,left+65.0,y+24.0,172.0,13.0,500,TEXT)
+        c.text(d.name,left+65.0,y+24.0,if d.ejectable { 146.0 } else { 172.0 },13.0,500,TEXT)
+        if d.ejectable {
+            v.button(c,.Eject(i),left+217.0,y+14.0,20.0,20.0,4.0,0)
+            glyph(c,"eject",left+221.0,y+24.0,13,DIM)
+        }
         let label = "${haven_files.size(d.available)} free of ${haven_files.size(d.total)}"
         c.text(label,left+65.0,y+47.0,172.0,11.0,400,MUTED)
         c.panel(left+65.0,y+60.0,172.0,4.0,2.0,HOVER,0)

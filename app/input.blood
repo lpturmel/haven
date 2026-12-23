@@ -3,21 +3,24 @@ namespace haven
 fn shortcut(e:hemlock.native.Event,active:u64,n:u64) -> Action {
     if e.kind == 102 { return match e.key { 1 => .Viewer(true), 2 => .Viewer(false), 3 => .Sizes, _ => .Idle } }
     let k = e.key
+    if e.control && k==48 && n>0 {
+        return .Tab(if e.shift { (active+n-1)%n } else { (active+1)%n })
+    }
     if e.control && k==17 { return if e.command { .PinFolder } else { .Edit(.Tags) } }
     if k==120 || (k==36 && e.shift) { return .Edit(.Rename) }
     if !e.command {
-        return match k { 49 => .Preview, 36 | 76 => .Open, 51 => .Parent, _ => .Idle }
+        return match k { 49 => .Preview, 36 | 76 => .Open, 51 => .Back, _ => .Idle }
     }
     if e.option {
         return match k {
             18 => .View(1), 19 => .View(2), 20 => .View(3), 35 => .Preview, 1 => .Sidebar
-            17 => .RunTerminal, 14 => .RunEditor, 123 => .Back, 124 => .Forward
+            8 => .CopyPath, 15 => .Reveal, 17 => .RunTerminal, 14 => .RunEditor, 123 => .Back, 124 => .Forward
             _ => .Idle
         }
     }
     if e.shift {
         return match k {
-            45 => .NewFolder, 17 => .Reopen, 47 => .Hidden, 15 => .Edit(.Bulk),
+            35 => .Edit(.Palette), 45 => .NewFolder, 17 => .Reopen, 47 => .Hidden, 15 => .Edit(.Bulk),
             8 => .CopyPath, 1 => .Start, 4 => .Place(7), 2 => .Place(0), 3 => .Place(1)
             33 => .Tab(if active==0 { n-1 } else { active-1 })
             30 => .Tab((active+1)%n)
@@ -25,10 +28,10 @@ fn shortcut(e:hemlock.native.Event,active:u64,n:u64) -> Action {
         }
     }
     for i in 0..9 {
-        if k==[18u32,19,20,21,23,22,26,28,25][i] { return .Tab(if i==8 { n-1 } else { i }) }
+        if k==[18u32,19,20,21,23,22,26,28,25][i] { return .Tab(i) }
     }
     match k {
-        0 => .SelectAll, 17 => .NewTab, 13 => .Close(active), 12 => .Quit, 37 => .Edit(.Path)
+        0 => .SelectAll, 17 => .NewTab, 13 => .Close(active), 12 => .Quit, 37 | 5 => .Edit(.Path)
         3 => .Edit(.Filter), 40 => .Edit(.Palette), 35 => .Edit(.Search), 43 => .Settings
         33 => .Back, 30 => .Forward, 126 => .Parent, 125 | 31 => .Open, 36 => .OpenTab
         15 => .Refresh, 8 => .Copy, 7 => .Cut, 9 => .Paste, 6 => .Undo, 51 => .Trash
@@ -67,7 +70,10 @@ fn Workspace.type_key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Eve
         return
     }
     if k==48 {
-        if s.field==.Path {
+        if s.field==.Bulk {
+            let next = (s.bulk_index+if e.shift { 2u64 } else { 1u64 })%3
+            s.bulk_option(next)
+        } else if s.field==.Path {
             if haven_files.tab_completion(s.editor.text,s.completions) is .Some(value) {
                 s.editor=hemlock.Editor.new(value)
                 s.edited(jobs)
@@ -91,9 +97,12 @@ fn Workspace.type_key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Eve
         } else { s.editor.step(if k==123 { -1 } else { 1 },e.shift) }
         return
     }
-    if e.command && k==9 { s.editor.insert(hemlock.native.read_text()) }
+    if e.command && k==51 {
+        s.editor.seek(0,true)
+        s.editor.insert("")
+    } else if e.command && k==9 { s.editor.insert(hemlock.native.read_text()) }
     else if k==51 || k==117 { s.editor.erase(k==51) }
-    else if !e.command && !e.control && !e.text.is_empty() && e.text.byte(0)>=32 { s.editor.insert(e.text) }
+    else if !e.command && !e.control && k!=120 && k!=51 && !e.text.is_empty() && e.text.byte(0)>=32 && e.text.byte(0)!=127 { s.editor.insert(e.text) }
     else { return }
     s.edited(jobs)
 }
@@ -103,13 +112,17 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
     if e.command && k==12 { s.quit=true; return }
     if settings && (k==53 || (e.command && k==13)) { s.settings=false; s.dirty=true; return }
     if s.field!=.None || !s.menu.is_empty() {
-        if !e.command || k==0 || k==7 || k==8 || k==9 || k==123 || k==124 {
-            s.type_key(jobs,e,win)
-            return
-        }
+        // Fields and modal menus own keyboard focus, including Undo and Delete.
+        if e.kind==10 { s.type_key(jobs,e,win) }
+        return
     }
     if settings { return }
-    if k==53 { s.dismiss(jobs); return }
+    if k==53 {
+        s.tabs[s.active].selected.clear()
+        s.typeahead=""
+        s.dismiss(jobs)
+        return
+    }
     if !e.command && (k>=123 && k<=126 || k==115 || k==119 || k==116 || k==121) {
         let t = s.tabs[s.active]
         if t.view==3 && (k==123 || k==124) {
@@ -121,6 +134,8 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
         let page = std.num.max(1i64,(s.rows_height/height).to_i64())
         let direction = if k==123 || k==126 || k==116 { -1i64 } else { 1i64 }
         let motion: hemlock.Navigation = match k {
+            126 if e.option => .First
+            125 if e.option => .Last
             115 => .First
             119 => .Last
             116 | 121 => .Rows { delta:page*direction,columns:cols }
@@ -134,6 +149,12 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
         s.dirty=true
         return
     }
+    if !e.command && !e.control && k!=120 && k!=51 && !e.text.is_empty() && e.text.byte(0)>=32 && e.text.byte(0)!=127 &&
+        (k!=49 || (!s.typeahead.is_empty() && std.perf.now_ns()-s.typed_at<1000000000)) {
+        s.type_select(jobs,e.text)
+        return
+    }
+    s.typeahead=""
     let a = shortcut(e,s.active,s.tabs.len())
     if a==.Eject(std.u64.MAX) {
         let dir = s.tabs[s.active].path
@@ -144,11 +165,7 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
             }
         }
     } else if a!=.Idle { s.action(jobs,a,win,e.shift) }
-    else if !e.command && !e.control && !e.text.is_empty() && e.text.byte(0)>=32 {
-        s.edit(jobs,.Filter)
-        s.editor.insert(e.text)
-        s.edited(jobs)
-    }
+
 }
 
 fn Workspace.destination(s:Workspace,action:Action) -> str {
@@ -206,7 +223,12 @@ fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_f
         return
     }
     if e.kind==101 {
-        if x<s.prefs.sidebar_width && s.sidebar {
+        if settings || modal(s.field) || !s.menu.is_empty() { return }
+        let target = match a {
+            .Place(_) | .Drive(_) | .Favorite(_) => true
+            _ => false
+        }
+        if x<s.prefs.sidebar_width && s.sidebar && !target {
             for path in e.paths { if !s.prefs.sidebar_pins.contains(path) { s.prefs.sidebar_pins.push(path.clone()) } }
             s.changed=true
             s.dirty=true
@@ -216,7 +238,9 @@ fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_f
             s.dirty=true
         } else {
             let dest=s.destination(a)
-            s.move_files(jobs,e.paths.clone(),dest,e.option)
+            if dest.is_empty() || e.paths.is_empty() { return }
+            if e.option { s.move_files(jobs,e.paths.clone(),dest,true) }
+            else { s.change(jobs,.Drop { paths:e.paths.clone(),dest:move dest }) }
         }
         return
     }
@@ -242,14 +266,20 @@ fn input(mut s:Workspace, mut v:Surface, win:hemlock.native.Window, jobs:haven_f
         }
         return
     }
-    if e.kind==2 || e.kind==4 { s.drag=.Idle; return }
+    if e.kind==2 || e.kind==4 {
+        if e.kind==2 && a==s.drag && !e.command && !e.shift && !e.control && s.menu.is_empty() &&
+            a is .File(i) && s.tabs[s.active].selected.count>1 { s.select(jobs,i,.Only) }
+        s.drag=.Idle
+        return
+    }
     if e.kind==25 && a is .Tab(i) { s.activate(jobs,.Close(i)); return }
     if e.kind!=1 && e.kind!=3 { return }
     s.mx=x
     s.my=y
     s.drag=a
+    if a is .BulkOption(i) { s.bulk_option(i); return }
     if a is .Pick(i) { if modal(s.field) && s.choices()==0 { s.confirm(jobs); s.dirty=true } else { s.choose(jobs,i,win) }; return }
-    if !s.menu.is_empty() || modal(s.field) { s.dismiss(jobs); return }
+    if !s.menu.is_empty() || modal(s.field) { s.drag=.Idle; s.dismiss(jobs); return }
     if e.kind==3 || e.control {
         if a is .File(i) && !s.tabs[s.active].selected.has(i) { s.select(jobs,i,.Only) }
         s.context(a)

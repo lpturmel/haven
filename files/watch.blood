@@ -1,0 +1,45 @@
+namespace haven_files
+
+/// Limit metadata probes even when a large display contains hundreds of icons.
+pub const WATCH_LIMIT: u64 = 96
+
+pub struct WatchRow {
+    name: str
+    size: u64
+    modified: i64
+    modified_nsec: u32
+    is_dir: bool
+    is_symlink: bool
+}
+
+pub fn Entry.watch_row(e: Entry) -> WatchRow {
+    WatchRow {
+        name: e.name.clone()
+        size: e.size
+        modified: e.modified
+        modified_nsec: e.modified_nsec
+        is_dir: e.is_dir
+        is_symlink: e.is_symlink
+    }
+}
+
+/// Directory modification time misses writes to existing files. Use the same
+/// timestamps and symlink fallback as the listing, without loading tags or data.
+priv fn rows_changed(path: str, rows: Vec<WatchRow>) -> bool needs { std.os.Libc } {
+    if rows.is_empty() { return false }
+    let dir = std.os.DirFd.open_dir(path) ?? { return false }
+    defer dir.close_quiet()
+    for i in 0..std.num.min(rows.len(), WATCH_LIMIT) {
+        let row = rows[i]
+        let st = dir.fstatat(row.name, 0) ?? {
+            if !row.is_symlink { return true }
+            dir.fstatat(row.name, std.os.AT_SYMLINK_NOFOLLOW) ?? { return true }
+        }
+        let changed = std.sys.stat_mtime(st)
+        if changed.sec != row.modified || changed.nsec.to_u32() != row.modified_nsec { return true }
+        let folder = (std.sys.stat_mode(st) & 0xf000) == 0x4000
+        if folder != row.is_dir { return true }
+        if !folder && std.num.max(0i64, std.sys.stat_size(st)).to_u64() != row.size { return true }
+    }
+    false
+}

@@ -6,6 +6,7 @@ pub enum Operation {
     Bulk { paths: Vec<str>, names: Vec<str> }
     Copy { paths: Vec<str>, dest: str }
     Move { paths: Vec<str>, dest: str }
+    Drop { paths: Vec<str>, dest: str }
     Duplicate(Vec<str>)
     Trash(Vec<str>)
     Tags { paths: Vec<str>, tags: Vec<Tag> }
@@ -151,21 +152,37 @@ priv fn new_folder(dir: str) -> Change needs { std.os.Libc } {
     Change { error: "No free folder name" }
 }
 
-priv fn transfer(paths: [str], dest: str, moving: bool, duplicate: bool) -> Change
+// Drag destinations follow Finder volume semantics. Explicit Cut is a
+// Move even between devices. Any unknown device defaults to copying.
+priv fn same_device(path: str, dest: str) -> bool needs { std.os.Libc } {
+    let a = std.os.lstat(path) ?? { return false }
+    let d = std.os.lstat(dest) ?? { return false }
+    std.sys.stat_dev(a) == std.sys.stat_dev(d)
+}
+
+priv fn transfer(paths: [str], dest: str, moving_requested: bool, duplicate: bool, dragging: bool) -> Change
     needs { std.sys.Fs, std.os.Libc, Darwin } {
     let result = Change {}
+    // Reject invalid batches before moving even the first file.
+    if paths.is_empty() { return Change { error:"Missing source" } }
+    if !duplicate && !dest.starts_with("/") { return Change { error:"Invalid destination" } }
+    let to = if duplicate { "" } else {
+        std.sys.Fs.resolve(dest) ?? { return Change { error:"Cannot open $dest" } }
+    }
     for source in paths {
-        if !valid_source(source) { result.error = "Invalid source"; break }
-        let dir = if duplicate { parent(source) } else { dest }
-        if !dir.starts_with("/") { result.error = "Invalid destination"; break }
-        let name = basename(source)
-        let from = std.sys.Fs.resolve(source) ?? source.clone()
-        let to = std.sys.Fs.resolve(dir) ?? { result.error = "Cannot open $dir"; break }
-        if from == to || to.starts_with("$from/") {
-            result.error = "Cannot transfer $name into itself"
-            break
+        if !valid_source(source) || !exists(source) { return Change { error:"Invalid source" } }
+        if !duplicate {
+            let from = std.sys.Fs.resolve(source) ?? source.clone()
+            if from == to || to.starts_with("$from/") {
+                return Change { error:"Cannot transfer ${basename(source)} into itself" }
+            }
         }
-        if moving && parent(from) == to { continue }
+    }
+    for source in paths {
+        let dir = if duplicate { parent(source) } else { dest }
+        let name = basename(source)
+        let moving = moving_requested || (dragging && same_device(source, to))
+        if moving && (std.sys.Fs.resolve(parent(source)) ?? parent(source)) == to { continue }
         let target = unique_name(dir, name)
         if target.is_empty() { result.error = "No free name for $name"; break }
         let ok = if moving { exclusive(source, target) } else { native_transfer(source, target, false) }
@@ -267,9 +284,10 @@ pub fn change(op: Operation) -> Change needs { std.os.Libc, Darwin, std.sys.Fs }
         .NewFolder(dir) => new_folder(dir)
         .Rename { path, name } => rename_many([path.clone()], [name.clone()])
         .Bulk { paths, names } => rename_many(paths, names)
-        .Copy { paths, dest } => transfer(paths, dest, false, false)
-        .Move { paths, dest } => transfer(paths, dest, true, false)
-        .Duplicate(paths) => transfer(paths, "", false, true)
+        .Copy { paths, dest } => transfer(paths, dest, false, false, false)
+        .Move { paths, dest } => transfer(paths, dest, true, false, false)
+        .Drop { paths,dest } => transfer(paths, dest, false, false, true)
+        .Duplicate(paths) => transfer(paths, "", false, true, false)
         .Trash(paths) => {
             let result = Change {}
             for path in paths {
@@ -290,6 +308,11 @@ pub fn change(op: Operation) -> Change needs { std.os.Libc, Darwin, std.sys.Fs }
             }
             move result
         }
-        .Undo(undo) => restore(undo)
+        .Undo(undo) => {
+            let result = restore(undo)
+            // Command-Z consumes one entry. Keep the previous command on top.
+            result.undo = Undo {}
+            move result
+        }
     }
 }

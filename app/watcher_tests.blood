@@ -1,0 +1,88 @@
+namespace haven
+
+test "watch probes follow scrolling and projected order in List, Columns and Grid" {
+    let s = restore(haven_files.AppState {}, "/home", ["/home"])
+    for i in 0..220 {
+        s.listing.entries.push(haven_files.Entry { name: "item-$i" })
+        s.order.push((219 - i).to_u32())
+    }
+    s.tabs[0].view = 1
+    s.tabs[0].offset = 34.0
+    s.rows_height = 52.0
+    let list = watch_rows(s, 0)
+    assert list.len() == 2 && list[0].name == "item-218" && list[1].name == "item-217"
+
+    s.tabs[0].view = 3
+    s.tabs[0].offset = 56.0
+    s.rows_height = 24.0
+    let columns = watch_rows(s, 0)
+    assert columns.len() == 1 && columns[0].name == "item-217"
+
+    s.tabs[0].view = 2
+    s.tabs[0].offset = 132.0
+    s.prefs.grid_icon_size = 72.0
+    s.rows_height = 1240.0
+    s.grid_cols = 20
+    s.tabs[0].selected.select(220, 0, .Only)
+    let seen: Set<str> = Set.new()
+    for tick in 0..3 {
+        let page = watch_rows(s, tick)
+        assert page.len() <= haven_files.WATCH_LIMIT
+        assert page[0].name == "item-219"
+        for row in page { let _ = seen.insert(row.name.clone()) }
+    }
+    assert seen.len() == 201 && !seen.contains("item-218") && seen.contains("item-0")
+}
+
+priv fn overwrite_note(path: str) needs { std.os.Libc } {
+    let fd = std.os.open(path, 1, 0) ?? { assert false; return }
+    let ok = true
+    std.os.write_all(fd, [97u8, 98, 99]) ?? { ok = false }
+    std.os.close_quiet(move fd)
+    assert ok
+}
+
+test "opening a file focuses it, then an in-place write refreshes the active tab and preserves selection" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let file = haven_files.join(root, "my note")
+        std.sys.write_text(file, "a") ?? { assert false }
+        let jobs = haven_files.Jobs.at(root, haven_files.join(root, "state.json"))
+        let state = haven_files.AppState { preview_visible: false }
+        let s = restore(move state, root, ["file://$root/my%20note"])
+        scope {
+            let worker = fork { jobs.serve() }
+            s.load(jobs)
+            if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+            assert !s.loading && s.tabs[0].path == root
+            assert s.count() == 1 && s.tabs[0].selected.has(0)
+            assert s.listing.entries[0].path == file && s.listing.entries[0].size == 1
+
+            // A second List is a FIFO marker. An unchanged check must produce no reply.
+            s.watch(jobs)
+            jobs.submit(.List { id: 99, path: root.clone(), show_hidden: false })
+            assert jobs.wait() is .Some(.Listed { id: 99, .. })
+
+            overwrite_note(file)
+            assert haven_files.dir_stamp(root) == s.listing.stamp
+            let initial = s.request
+            s.watch(jobs)
+            jobs.submit(.List { id: 100, path: root.clone(), show_hidden: false })
+            if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+            assert s.loading && s.request == initial + 1 && s.invalidate_images
+            if s.loading {
+                assert jobs.wait() is .Some(.Listed { id: 100, .. })
+                if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+                assert !s.loading && s.listing.entries[0].size == 3
+                assert s.tabs[0].selected.has(0)
+                s.receive(jobs, .Changes { id: initial, stamp: s.listing.stamp })
+                assert !s.loading
+            }
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
