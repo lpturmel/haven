@@ -1,0 +1,114 @@
+namespace haven
+
+// Snapshot indices survive sorting and filtering. Limit queued scans so
+// navigation, fuzzy find and tag reads never sit behind an entire Applications folder.
+struct SizeReads {
+    rows: Vec<u32> = []
+    next: u64 = 0
+    running: u64 = 0
+    all: bool = false
+}
+
+fn Workspace.queue_sizes(mut s: Workspace, jobs: haven_files.Jobs, all: bool) {
+    if s.sizes.all { return }
+    let extending = s.sizes.running != 0
+    s.sizes.all = all
+    for i in 0..s.listing.entries.len() {
+        let entry = s.listing.entries[i]
+        if !entry.is_dir || entry.is_symlink { continue }
+        let app = entry.is_package && entry.ext == "app"
+        // Calculate Folder Sizes can extend an active automatic pass.
+        if app && extending { continue }
+        if app || all { s.sizes.rows.push(i.to_u32()) }
+    }
+    s.start_sizes(jobs)
+}
+
+priv fn Workspace.start_sizes(mut s: Workspace, jobs: haven_files.Jobs) {
+    while s.sizes.running < 4 && s.sizes.next < s.sizes.rows.len() {
+        let row = s.sizes.rows[s.sizes.next]
+        s.sizes.next += 1
+        s.sizes.running += 1
+        jobs.submit(.Size { id:s.request, row, path:s.listing.entries[row.to_u64()].path.clone() })
+    }
+    if s.sizes.running == 0 { s.sizes = SizeReads {} }
+}
+
+fn Workspace.receive_size(mut s: Workspace, jobs: haven_files.Jobs, id: u64, row: u32, bytes: Option<u64>) {
+    if id != s.request || s.sizes.running == 0 || row.to_u64() >= s.listing.entries.len() { return }
+    s.sizes.running -= 1
+    s.listing.entries[row.to_u64()].dir_sized = bytes.is_some()
+    s.listing.entries[row.to_u64()].size = bytes ?? 0
+    s.selection_bytes = s.selected_bytes()
+    s.start_sizes(jobs)
+    // Avoid moving rows under the pointer for every app that finishes.
+    if s.sizes.running == 0 && s.tabs[s.active].sort.rank("Size").is_some() { s.reorder_rows() }
+    s.dirty = true
+}
+
+test "application sizes arrive automatically, sort by bytes and update the selected total" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let app = haven_files.join(root,"Sample.APP")
+        std.sys.Fs.make_dir_all(haven_files.join(app,"Contents")) ?? { assert false }
+        std.sys.write_text(haven_files.join(app,"Contents/tool"),"123456") ?? { assert false }
+        std.sys.Fs.make_dir_all(haven_files.join(root,"Folder")) ?? { assert false }
+        std.sys.write_text(haven_files.join(root,"Folder/notes"),"12") ?? { assert false }
+        std.sys.write_text(haven_files.join(root,"a.txt"),"123") ?? { assert false }
+        let state = haven_files.AppState { preview_visible:false }
+        state.default_sort.click("Size",false)
+        let s = restore(move state,root,[root.clone()])
+        let jobs = haven_files.Jobs.at(root,"")
+        scope {
+            let worker = fork { jobs.serve() }
+            s.load(jobs)
+            if jobs.wait() is .Some(reply) { s.receive(jobs,move reply) } else { assert false }
+            assert s.sizes.running == 1 && s.listing.entries[0].is_navigable()
+            s.select(jobs,2,.Only)
+            assert s.selected_paths() == [app.clone()] && s.selection_bytes == 0
+            if jobs.wait() is .Some(reply) { s.receive(jobs,move reply) } else { assert false }
+            assert s.sizes.running == 0 && s.selection_bytes == 6
+            assert s.tabs[0].selected.cursor == .Some(1) && s.selected_paths() == [app.clone()]
+            assert s.listing.entries[0].bytes().is_none()
+            s.action(jobs,.SelectAll,hemlock.native.Window.empty(),false)
+            assert s.selection_bytes == 9
+            s.action(jobs,.Sizes,hemlock.native.Window.empty(),false)
+            for _ in 0..2 {
+                if jobs.wait() is .Some(reply) { s.receive(jobs,move reply) } else { assert false }
+            }
+            assert s.selection_bytes == 11 && s.listing.entries[0].bytes() == .Some(2)
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+test "size requests are bounded, coalesce and ignore old results after navigation" {
+    let jobs = haven_files.Jobs.at("/sample","")
+    let s = restore(haven_files.AppState {},"/sample",["/sample"])
+    let listing = haven_files.Listing {}
+    for i in 0..10 {
+        listing.entries.push(haven_files.Entry {
+            path:"/sample/$i.app", is_dir:true, is_package:true, ext:"app", is_symlink:i==9
+        })
+    }
+    listing.entries.push(haven_files.Entry { path:"/sample/folder", is_dir:true })
+    s.accept(0,move listing)
+    s.queue_sizes(jobs,false)
+    assert s.sizes.running == 4 && s.sizes.rows.len() == 9
+    s.queue_sizes(jobs,true)
+    s.queue_sizes(jobs,true)
+    assert s.sizes.rows.len() == 10
+    s.go(jobs,"/other")
+    s.accept(1,haven_files.Listing { entries:[haven_files.Entry { path:"/other/B.app",is_dir:true,is_package:true,ext:"app" }] })
+    s.queue_sizes(jobs,false)
+    s.receive_size(jobs,0,0,.Some(23))
+    assert s.sizes.running == 1 && s.listing.entries[0].bytes().is_none()
+    s.receive_size(jobs,1,0,.Some(0))
+    assert s.sizes.running == 0 && s.listing.entries[0].bytes() == .Some(0)
+    jobs.stop()
+    jobs.release()
+}

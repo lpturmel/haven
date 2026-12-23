@@ -28,7 +28,6 @@ priv fn open_item(path: str, mode: str, app: str) -> Reply needs { std.sys.Proce
             args.push("-a")
             args.push(app.clone())
         }
-        "Reveal" => args.push("-R")
         "Editor" => {
             // A file or saved setting is never interpolated into a shell command.
             let parts = std.text.split_whitespace(app)
@@ -43,6 +42,33 @@ priv fn open_item(path: str, mode: str, app: str) -> Reply needs { std.sys.Proce
     let out = run_command(cmd, move args)
     if succeeded(out) { .Opened(path.clone()) }
     else { .Error(if out.stderr.is_empty() { "Cannot open $path" } else { out.stderr.trim() }) }
+}
+
+// Build file URLs directly from literal filesystem paths. lstat preserves the
+// name of a symlink (even a broken one) and gives real folders a directory URL.
+priv fn finder_urls(paths: [str]) -> std.ffi.Ptr<u8> needs { Darwin, std.os.Libc } {
+    let urls = Darwin.url_array(Darwin.array_class())
+    for path in paths {
+        if !path.starts_with("/") || path.contains("\u{0}") { continue }
+        let stat = std.os.lstat(path) ?? { continue }
+        let url = Darwin.file_url(0, path, (std.sys.stat_mode(stat) & 0xf000) == 0x4000)
+        if url == 0 { continue }
+        Darwin.add_url(urls, url)
+        Darwin.release(url)
+    }
+    urls
+}
+
+priv fn reveal_in_finder(paths: [str]) -> Reply needs { Darwin, std.os.Libc } {
+    let pool = Darwin.pool()
+    defer Darwin.pop(pool)
+    let urls = finder_urls(paths)
+    let found = Darwin.count(urls.raw()).to_u64()
+    if found == 0 { return .Error("No items available to show in Finder") }
+    Darwin.reveal(Darwin.workspace(Darwin.workspace_class()), urls)
+    if found < paths.len() { return .Error("Some items were unavailable to show in Finder") }
+    // Revealing a selection must not add it to the history of opened files.
+    .Unchanged
 }
 
 priv struct Disk {
@@ -194,4 +220,33 @@ priv fn resolve_location(id: u64, input: str, cwd: str, home: str) -> Reply need
     let st = std.sys.Fs.stat(resolved) ?? { return .Error("No such file or folder: $path") }
     if st.kind is .Dir { .Resolved { id, path: move resolved, select: "" } }
     else { .Resolved { id, path: parent(resolved), select: move resolved } }
+}
+
+test "Finder receives literal file URLs for multiple folders, bundles, files and links" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let pool = Darwin.pool()
+        defer Darwin.pop(pool)
+        let app = join(root, "A #100%.app")
+        let folder = join(root, "Sub folder")
+        let file = join(folder, r"café %20 $HOME.txt")
+        let link = join(root, "dangling")
+        let missing = join(root, "gone")
+        std.sys.Fs.make_dir_all(app) ?? { assert false }
+        std.sys.Fs.make_dir_all(folder) ?? { assert false }
+        std.sys.write_text(file,"text") ?? { assert false }
+        std.os.symlink(missing,link) ?? { assert false }
+        let paths = [file.clone(),app.clone(),folder.clone(),link.clone(),missing.clone(),"relative"]
+        let urls = finder_urls(paths)
+        assert Darwin.count(urls.raw()) == 4
+        for i in 0..4 {
+            let text = Darwin.url_path(Darwin.item(urls.raw(),i.to_i64()),0)
+            assert text != 0
+            defer Darwin.release(text)
+            assert cf_text(text) == paths[i]
+        }
+        assert reveal_in_finder([missing.clone()]) is .Error(_)
+    }
 }

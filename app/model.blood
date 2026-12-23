@@ -149,6 +149,7 @@ struct Workspace {
     field: Field = .None
     editor: hemlock.Editor = hemlock.Editor {}
     menu: Vec<Action> = []
+    menu_reveal: Vec<str> = []
     mx: f32 = 0.0
     my: f32 = 0.0
     highlighted: u64 = 0
@@ -171,7 +172,7 @@ struct Workspace {
     matches:Vec<haven_files.FuzzyMatch> = []
     command_id: u64 = 0
     resolution: u64 = 0
-    sizes: Map<str,u64> = Map.new()
+    sizes: SizeReads = SizeReads {}
     command_dir: str = ""
     clipboard: Vec<str> = []
     cut: bool = false
@@ -229,7 +230,7 @@ fn Workspace.reset_ui(mut s: Workspace) {
     s.matches.clear()
     s.adjacent = Column {}
     s.field = .None
-    s.menu.clear()
+    s.close_menu()
     s.completions.clear()
     s.preview = haven_files.Preview {}
     s.preview_path = ""
@@ -317,7 +318,8 @@ fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.prepare_columns()
     s.order.clear()
     s.selection_bytes = 0
-    s.sizes = Map.new()
+    jobs.cancel_sizes()
+    s.sizes = SizeReads {}
     s.listing = haven_files.Listing {}
     s.loading = !path.is_empty()
     if !s.tabs[s.active].tag.is_empty() {

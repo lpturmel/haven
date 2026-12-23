@@ -1,0 +1,5 @@
+{
+  "description": "Sample.app shows 12 bytes and the Application kind automatically. Folder has no size. The selected text file with punctuation is ready for Show in Finder.",
+  "view": "List",
+  "args": ["$FIXTURE/assets/Notes #100%.txt"]
+}

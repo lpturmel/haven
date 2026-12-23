@@ -71,18 +71,18 @@ fn Workspace.selected_bytes(s:Workspace) -> u64 {
     if selected.count==0 { return 0 }
     if selected.count==1 && selected.cursor is .Some(row) && row<s.count() {
         let entry=s.listing.entries[s.order[row.to_u64()].to_u64()]
-        return if entry.is_dir { 0 } else { entry.size }
+        return entry.bytes() ?? 0
     }
     let sum=0u64
     for i in selected.span.first..std.num.min(s.count(),selected.span.end) {
         if selected.toggles.contains(i) { continue }
         let entry=s.listing.entries[s.order[i.to_u64()].to_u64()]
-        if !entry.is_dir { sum+=entry.size }
+        sum += std.num.min(entry.bytes() ?? 0u64, std.u64.MAX - sum)
     }
     for i in selected.toggles.items_view() {
         if i>=s.count() || selected.span.contains(i) { continue }
         let entry=s.listing.entries[s.order[i.to_u64()].to_u64()]
-        if !entry.is_dir { sum+=entry.size }
+        sum += std.num.min(entry.bytes() ?? 0u64, std.u64.MAX - sum)
     }
     sum
 }
@@ -117,7 +117,7 @@ fn Workspace.select(mut s:Workspace,jobs:haven_files.Jobs,row:u32,mode:hemlock.S
 }
 
 fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
-    s.menu.clear()
+    s.close_menu()
     if field == .Bulk {
         let paths = s.selected_paths()
         if paths.is_empty() { return }
@@ -249,9 +249,18 @@ fn Workspace.move_files(mut s:Workspace,jobs:haven_files.Jobs,move paths:Vec<str
 }
 
 fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.native.Window,shift:bool) needs { hemlock.native.Mac } {
+    if a==.Reveal {
+        let paths = if s.menu.is_empty() { s.finder_selection() } else { std.mem.replace(mut s.menu_reveal, []) }
+        s.close_menu()
+        if s.field==.Palette { s.field=.None }
+        s.message = ""
+        s.dirty = true
+        if !paths.is_empty() { jobs.submit(.Reveal(move paths)) }
+        return
+    }
     let at = s.active
     let dir = s.tabs[at].path.clone()
-    s.menu.clear()
+    s.close_menu()
     s.field = .None
     s.highlighted = 0
     s.message = ""
@@ -361,14 +370,14 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             s.change(jobs,.Undo(move undo))
         }
         .Info => { s.prefs.preview_visible=true; s.changed=true; s.peek(jobs) }
-        .PinFolder | .PinStart | .RunTerminal | .RunEditor | .Reveal => {
+        .PinFolder | .PinStart | .RunTerminal | .RunEditor => {
             let paths = s.selected_paths()
             let path = paths.get(0) ?? dir.clone()
             if path.is_empty() { return }
             if a==.PinFolder { flip(mut s.prefs.sidebar_pins,path); s.changed=true }
             else if a==.PinStart { flip(mut s.prefs.start_pins,path); s.changed=true }
             else {
-                let mode = if a==.RunTerminal { "Terminal" } else if a==.RunEditor { "Editor" } else { "Reveal" }
+                let mode = if a==.RunTerminal { "Terminal" } else { "Editor" }
                 let app = if a==.RunTerminal { s.prefs.terminal_app.clone() } else { s.prefs.editor_command.clone() }
                 jobs.submit(.Open { path:move path,mode:move mode,app:move app })
             }
@@ -380,11 +389,7 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
                 s.edited(jobs)
             }
         }
-        .Sizes => {
-            for entry in s.listing.entries {
-                if entry.is_dir { jobs.submit(.Size { id:s.request,path:entry.path.clone() }) }
-            }
-        }
+        .Sizes => s.queue_sizes(jobs, true)
         .Viewer(enable) => confirm_default(win,enable)
         _ => {}
     }

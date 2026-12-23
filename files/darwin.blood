@@ -18,6 +18,18 @@ pub struct CivilTime {
 pub shareable extern service Darwin {
     fn pool() -> u64 = "objc_autoreleasePoolPush"
     fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    @objc_class("NSWorkspace")
+    fn workspace_class() -> std.ffi.Ptr<u8>
+    @objc("sharedWorkspace")
+    fn workspace(cls: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8>
+    @objc("activateFileViewerSelectingURLs:")
+    fn reveal(workspace: std.ffi.Ptr<u8>, urls: std.ffi.Ptr<u8>)
+    @objc_class("NSMutableArray")
+    fn array_class() -> std.ffi.Ptr<u8>
+    @objc("array")
+    fn url_array(cls: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8>
+    @objc("addObject:")
+    fn add_url(urls: std.ffi.Ptr<u8>, url: u64)
     @objc_class("NSRegularExpression")
     fn pattern_class() -> std.ffi.Ptr<u8>
     @objc("regularExpressionWithPattern:options:error:")

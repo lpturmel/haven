@@ -43,10 +43,57 @@ fn palette(query:str) -> Vec<Action> {
     move result
 }
 
+fn Workspace.close_menu(mut s:Workspace) {
+    s.menu.clear()
+    s.menu_reveal.clear()
+}
+
+fn Workspace.finder_selection(s:Workspace) -> Vec<str> {
+    if s.field==.Search {
+        if s.highlighted<s.matches.len() { return [s.matches[s.highlighted].path.clone()] }
+        return []
+    }
+    let paths = s.selected_paths()
+    let tab = s.tabs[s.active]
+    if paths.is_empty() && !tab.path.is_empty() && tab.tag.is_empty() { paths.push(tab.path.clone()) }
+    move paths
+}
+
+// Capture the clicked item while the hit tree is current. A later refresh,
+// sort or history change must not redirect a menu choice to another row.
+priv fn Workspace.context_paths(s:Workspace,a:Action) -> Vec<str> {
+    let path = match a {
+        .File(_) => { return s.selected_paths() }
+        .Pin(i) => s.prefs.start_pins[i].clone()
+        .Favorite(i) => s.prefs.sidebar_pins[i].clone()
+        .Drive(i) => s.volumes[i].mount.clone()
+        .Recent(i) => s.prefs.history[i].path.clone()
+        .Place(i) => place(i,s.home)
+        .Path(i) => s.crumbs[i].clone()
+        .Tab(i) => if s.tabs[i].tag.is_empty() { s.tabs[i].path.clone() } else { "" }
+        .Clear => if s.tabs[s.active].tag.is_empty() { s.tabs[s.active].path.clone() } else { "" }
+        .Column(ticket,row) => {
+            let index = row.to_u64()
+            if s.adjacent.ticket==ticket && index<s.adjacent.listing.entries.len() {
+                return [s.adjacent.listing.entries[index].path.clone()]
+            }
+            for col in s.columns {
+                if col.ticket==ticket && index<col.listing.entries.len() {
+                    return [col.listing.entries[index].path.clone()]
+                }
+            }
+            ""
+        }
+        _ => ""
+    }
+    if path.is_empty() { [] } else { [move path] }
+}
+
 fn Workspace.context(mut s:Workspace,a:Action) {
     s.field=.None
     s.dirty=true
     s.highlighted=0
+    s.menu_reveal = s.context_paths(a)
     s.menu=match a {
         .Pin(i) => [.UnpinStart(i)]
         .Favorite(i) => [.UnpinSidebar(i)]
@@ -54,10 +101,12 @@ fn Workspace.context(mut s:Workspace,a:Action) {
             if s.volumes[i].ejectable { [.Eject(i)] } else { [.Refresh] }
         }
         .Tab(i) => [.NewTab,.Close(i),.Reopen]
+        .Column(_,_) | .Recent(_) | .Place(_) | .Path(_) => []
         .File(_) => [.Open,.OpenTab,.Edit(.Rename),.Edit(.Bulk),.Duplicate,.Edit(.Tags),.Copy,.Cut,.CopyPath,
             .PinFolder,.PinStart,.Reveal,.RunTerminal,.RunEditor,.Trash]
         _ => [.NewFolder,.Paste,.Refresh,.Hidden,.View(1),.View(2),.View(3),.RunTerminal,.RunEditor,.PinFolder]
     }
+    if !s.menu_reveal.is_empty() && !s.menu.contains(.Reveal) { s.menu.push(.Reveal) }
 }
 
 fn Workspace.choices(s:Workspace) -> u64 {

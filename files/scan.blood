@@ -146,18 +146,19 @@ priv fn find_paths(root: str, query: str, show_hidden: bool, gitignore: bool,
     move out
 }
 
-priv fn folder_size(path: str, cancel: std.sync.Atomic<bool>) -> u64 needs { std.os.Libc } {
+priv fn folder_size(path: str, id: u64, current: std.sync.Atomic<u64>) -> Option<u64> needs { std.os.Libc } {
     let total = 0u64
     let stack: Vec<str> = [path.clone()]
-    while !stack.is_empty() && !cancel.load(.Acquire) {
+    while !stack.is_empty() {
+        if current.load(.Acquire) != id { return .None }
         let root = stack.pop() ?? { break }
-        let dir = std.os.DirFd.open_dir_nofollow(root) ?? { continue }
+        let dir = std.os.DirFd.open_dir_nofollow(root) ?? { return .None }
         defer dir.close_quiet()
-        let entries = dir.list_dir() ?? { continue }
+        let entries = dir.list_dir() ?? { return .None }
         for item in entries {
-            if cancel.load(.Relaxed) { return 0 }
+            if current.load(.Relaxed) != id { return .None }
             if item.kind is .Symlink { continue }
-            let st = dir.fstatat(item.name, 0x20) ?? { continue }
+            let st = dir.fstatat(item.name, std.os.AT_SYMLINK_NOFOLLOW) ?? { return .None }
             let mode = std.sys.stat_mode(st) & 0xf000
             if mode == 0x4000 { stack.push(join(root, item.name)) }
             if mode == 0x8000 {
@@ -166,7 +167,7 @@ priv fn folder_size(path: str, cancel: std.sync.Atomic<bool>) -> u64 needs { std
             }
         }
     }
-    total
+    .Some(total)
 }
 
 test "fuzzy scans honor nested ignores, hidden entries and cancellation" {
@@ -186,7 +187,24 @@ test "fuzzy scans honor nested ignores, hidden entries and cancellation" {
         let other = find_paths(root, "sam", false, false, 7, token)
         assert other.len() == 1 && other[0].rel == "sub/alpha.md"
         assert find_paths(root, "", true, false, 99, token).is_empty()
-        let stop = std.sync.Atomic.new<bool>(false)
-        assert folder_size(join(root, "sub"), stop) == 16
+        assert folder_size(join(root, "sub"), 7, token) == .Some(16)
+    }
+}
+
+test "bundle sizes include hidden resources and nested apps, never link targets" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let app = join(dir.path(), "Sample.app")
+        let contents = join(app, "Contents")
+        std.sys.Fs.make_dir_all(join(contents, "Helper.app")) ?? { assert false }
+        let current = std.sync.Atomic.new<u64>(9)
+        assert folder_size(app, 9, current) == .Some(0)
+        std.sys.write_text(join(contents, "Helper.app/tool"), "12345") ?? { assert false }
+        std.sys.write_text(join(contents, ".data"), "123") ?? { assert false }
+        std.os.symlink(contents, join(contents, "loop")) ?? { assert false }
+        assert folder_size(app, 9, current) == .Some(8)
+        assert folder_size(app, 8, current).is_none()
+        assert folder_size(join(app, "missing"), 9, current).is_none()
     }
 }

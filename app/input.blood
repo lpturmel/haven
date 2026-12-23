@@ -52,7 +52,7 @@ fn Workspace.dismiss(mut s:Workspace,jobs:haven_files.Jobs) {
         s.edited(jobs)
     }
     s.message = ""
-    s.menu.clear()
+    s.close_menu()
     s.completions.clear()
     s.field = .None
     s.dirty = true
@@ -122,6 +122,11 @@ fn Workspace.key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Event,wi
     if e.command && k==12 { s.quit=true; return }
     if settings && (k==53 || (e.command && k==13)) { s.settings=false; s.dirty=true; return }
     if s.field!=.None || !s.menu.is_empty() {
+        if !settings && (s.field==.Filter || s.field==.Search || s.menu.contains(.Reveal)) &&
+            shortcut(e,s.active,s.tabs.len())==.Reveal {
+            s.action(jobs,.Reveal,win,false)
+            return
+        }
         // Fields and modal menus own keyboard focus, including Undo and Delete.
         if e.kind==10 { s.type_key(jobs,e,win) }
         return

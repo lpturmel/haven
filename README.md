@@ -65,6 +65,7 @@ The frame benchmark needs a Metal device. It compares every byte of the offscree
 | `⌘⌫` | Move to Trash |
 | `⌘Z` | Undo |
 | `⇧⌘C` | Copy path |
+| `⌥⌘R` | Show the selection or current folder in Finder |
 | `⌥⌘T`, `⌥⌘E` | Open in Terminal / editor |
 
 ## Known limitations
