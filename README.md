@@ -2,7 +2,7 @@
 
 A keyboard-first file manager for Apple silicon Macs, written in Blood with [Hemlock](https://github.com/lpturmel/hemlock).
 
-Haven presents folders as virtual lists, thumbnail grids and columns. The sidebar uses native macOS vibrancy. You can pin folders, browse mounted volumes, manage Finder tags, preview images and code, search, and restore tabs. File and image workers keep filesystem work off the UI thread.
+Haven presents folders as virtual lists, thumbnail grids and columns. Hemlock draws into Metal window textures and keeps the native macOS sidebar material. You can pin folders, browse mounted volumes, manage Finder tags, preview images and code, search, and restore tabs. File and image workers keep filesystem work off the UI thread.
 
 ## Build
 
@@ -13,7 +13,7 @@ scripts/bundle-macos.sh
 open -n --env HAVEN_STATE_DIR="$(mktemp -d)" target/bundle/Haven.app
 ```
 
-The bundle is signed locally. The command above starts an isolated session. Launch normally to use the saved session under Application Support. See [the implementation and measurements](docs/HEMLOCK.md) for details.
+The release build uses size optimization and full link-time optimization. The bundle is signed locally. The command above starts an isolated session. Launch normally to use the saved session under Application Support. See [the implementation and measurements](docs/HEMLOCK.md) for details.
 
 The bundle uses `assets/AppIcon.icns` for Finder and the Dock. The 1024×1024
 master is `assets/AppIcon.png`. It is full-bleed, opaque square artwork: macOS
@@ -35,8 +35,11 @@ iconutil -c icns -o assets/AppIcon.icns AppIcon.iconset && rm -r AppIcon.iconset
 ```bash
 factory/checks.sh
 scripts/blood.sh run --release haven_file_perf.main
+scripts/metal-bench.sh
 VISUAL_WINDOW_ONLY=1 PROFILE=release scripts/visual-check.sh
 ```
+
+The frame benchmark needs a Metal device. It compares every byte of the offscreen CPU and GPU frames, reports completed frame times, and exits with an error on any difference.
 
 ## Keys
 

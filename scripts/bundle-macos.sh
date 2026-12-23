@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 profile="${PROFILE:-release}"
 case "$profile" in
-    release) flags=(--release --opt s) ;;
+    release) flags=(--release --opt z --lto full) ;;
     debug) flags=(--dev) ;;
     *) echo 'Set PROFILE to release or debug' >&2; exit 2 ;;
 esac

@@ -1,0 +1,329 @@
+namespace haven
+
+// The normal suite needs no Metal device. Run scripts/metal-bench.sh to
+// compare identical Haven scenes with the software reference and Metal.
+priv struct FrameCase {
+    name: str
+    view: str = "List"
+    width: u64 = 1240
+    height: u64 = 780
+    scale: u64 = 1
+    settings: bool = false
+    home: bool = false
+    tabs: u64 = 1
+    code: bool = false
+    field: Field = .None
+    picture: str = ""
+}
+
+priv struct FrameScene {
+    model: Workspace
+    surface: Surface = Surface {}
+}
+
+// Generate a small uncompressed, bottom-up BMP with distinct channels.
+// The width in bytes is divisible by four, so its rows need no padding.
+priv fn frame_picture(path:str) needs { std.sys.Fs, hemlock.ink.Graphics } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("BM")
+    for v in [14454u32,0,54,40,80,60] { bytes.push_u32_le(v) }
+    bytes.push_u16_le(1)
+    bytes.push_u16_le(24)
+    for v in [0u32,14400,0,0,0,0] { bytes.push_u32_le(v) }
+    for y in 0..60 {
+        for x in 0..80 {
+            bytes.push_byte((x*3).to_u8())
+            bytes.push_byte((y*4).to_u8())
+            bytes.push_byte(if x>y { 220u8 } else { 45u8 })
+        }
+    }
+    std.sys.Fs.write(path, bytes.into_vec()) ?? { assert false }
+    let image = hemlock.ink.thumbnail(path, 1024)
+    defer image.release()
+    assert image.valid()
+    let dims = image.size()
+    assert dims.0*3 == dims.1*4
+}
+
+// All paths, names, images and free-space values are synthetic.
+// No real directory entries, documents or preferences are read.
+priv fn frame_scene(spec: FrameCase) -> FrameScene {
+    let prefs = haven_files.AppState { default_view: spec.view.clone(), show_hidden:true }
+    for name in ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"] {
+        prefs.tags.push(haven_files.Tag { name: name.clone(), color: name.clone() })
+    }
+    let root = "/Sample/Documents/Project"
+    if spec.home {
+        for i in 0..40 {
+            prefs.history.push(haven_files.Recent { path:"$root/Note $i.txt", used:1600000000 })
+        }
+        return FrameScene { model:restore(move prefs, "/Sample", []) }
+    }
+    let paths: Vec<str> = []
+    for i in 1..spec.tabs { paths.push("/Sample/Tab $i") }
+    paths.push(root.clone())
+    let s = restore(move prefs, "/Sample", paths)
+    s.active = spec.tabs-1
+    s.field = spec.field
+    s.settings = spec.settings
+    if spec.code {
+        s.preview.kind = "Text"
+        s.preview.language = "JavaScript"
+        for i in 0..64 { s.preview.lines.push("const total$i = count + $i") }
+    }
+    s.crumbs = breadcrumbs(root)
+    if spec.view == "Columns" {
+        s.tabs[0].column_root = "/Sample"
+        s.prepare_columns()
+        for i in 0..s.columns.len() {
+            let col = Column { path:s.columns[i].path.clone(), ticket:i+1 }
+            for j in 0..36 {
+                let name = if j == 2 { if i == 0 { "Documents" } else { "Project" } } else { "Folder $j" }
+                col.listing.entries.push(haven_files.Entry {
+                    path: haven_files.join(col.path, name), name: move name, is_dir: true
+                })
+                col.order.push(j.to_u32())
+            }
+            s.columns[i] = move col
+        }
+    }
+    let listing = haven_files.Listing { available: 74000000000 }
+    for i in 0..256 {
+        let name = if i%9 == 0 { "A longer file name for clipping $i.txt" } else { "Item $i.txt" }
+        listing.entries.push(haven_files.Entry {
+            path: haven_files.join(root, name), name: move name, ext:"txt",
+            modified: 1600000000, size: (i+1)*1501, hidden: i%13 == 0
+        })
+    }
+    s.accept(0, move listing)
+    if !spec.picture.is_empty() {
+        // Keep the selected image onscreen in both the grid and preview.
+        s.listing.entries[s.order[15].to_u64()] = haven_files.Entry {
+            name:"Sample.bmp", path:spec.picture.clone(), ext:"bmp", size:14454, modified:1600000000
+        }
+        s.preview.kind = "Image"
+    }
+    FrameScene { model:move s }
+}
+
+priv fn FrameScene.position(mut scene:FrameScene, i:u64) {
+    let offset = (i*7).to_f32()
+    let row = if scene.model.preview.kind == "Image" { 15u32 } else { (i/3 + 4).to_u32() }
+    let tab = scene.model.active
+    scene.model.tabs[tab].offset = offset
+    scene.model.preview_offset = offset
+    let count = scene.model.count()
+    if count > 0 { scene.model.tabs[tab].selected.select(count, row, .Only) }
+    scene.model.selection_bytes = scene.model.selected_bytes()
+    scene.model.settings_offset = (i*5).to_f32()
+    if scene.model.settings { scene.model.prefs.show_hidden = i%2 == 0 }
+    if scene.model.field == .Palette { scene.model.highlighted = i%scene.model.choices() }
+    scene.surface.hover = .File(row+1)
+}
+
+priv fn FrameScene.draw(mut scene:FrameScene, spec:FrameCase, c:hemlock.ink.Canvas, icons:hemlock.ink.Cache)
+    needs { hemlock.ink.Graphics, haven_files.Darwin } {
+    let canvas = c
+    canvas.smoothing = scene.model.prefs.font_smoothing
+    canvas.percent_alpha = true
+    canvas.clear()
+    scene.surface.begin(spec.width.to_f32(), spec.height.to_f32())
+    if spec.settings { settings_page(scene.model, mut scene.surface, canvas) }
+    else { paint(mut scene.model, mut scene.surface, canvas, icons) }
+    canvas.end()
+}
+
+// Load each icon tier once. Stop the worker before collecting samples so
+// both backends always see the same immutable, populated image cache.
+priv fn frame_icons(icons:hemlock.ink.Cache, path:str)
+    needs { hemlock.ink.Graphics, std.tasks.Tasks } {
+    let c = hemlock.ink.begin(0, 328, 328, 1312, 1.0)
+    defer c.end()
+    let warmed = true
+    scope {
+        let worker = fork { icons.serve() }
+        for kind in ["public.folder", "txt", "bmp"] {
+            let sizes = if kind=="bmp" { [72.0f32,328.0f32] } else { [16.0f32,72.0f32] }
+            for size in sizes {
+                c.clear()
+                if kind=="bmp" { icons.image(c, path, 0.0, 0.0, size, size) }
+                else { icons.type_icon(c, kind, 0.0, 0.0, size) }
+                let completed = false
+                for _ in 0..5000 {
+                    if icons.poll() { completed = true; break }
+                    std.tasks.sleep(std.time.millis(1)) ?? { break }
+                }
+                if kind=="bmp" { icons.image(c, path, 0.0, 0.0, size, size) }
+                else { icons.type_icon(c, kind, 0.0, 0.0, size) }
+                let middle = (size*0.5).to_u64()
+                let pixel = [0u32]
+                c.read_pixels(middle, middle, mut pixel)
+                if !completed || pixel[0] == 0 { warmed = false }
+                if kind=="bmp" {
+                    // Compare against the decoded thumbnail itself. An icon
+                    // fallback after a failed decode must not pass this test.
+                    let image = hemlock.ink.thumbnail(path, if size<100.0 { 256 } else { 1024 })
+                    c.clear()
+                    c.paint(image,0.0,0.0,size,size)
+                    image.release()
+                    let expected = [0u32]
+                    c.read_pixels(middle,middle,mut expected)
+                    if pixel != expected { warmed = false }
+                }
+            }
+        }
+        icons.stop()
+        std.tasks.Task.join_ok(move worker)
+    }
+    assert warmed
+}
+
+priv fn frame_difference(cpu:hemlock.ink.Canvas, gpu:hemlock.ink.Canvas, w:u64, h:u64, verbose:bool) -> u64
+    needs { hemlock.ink.Graphics, std.sys.Stdio } {
+    let a = Vec.with_capacity<u32>(w)
+    let b = Vec.with_capacity<u32>(w)
+    for _ in 0..w { a.push(0); b.push(0) }
+    let changed = 0u64
+    let painted = false
+    for y in 0..h {
+        cpu.read_pixels(0, y, mut a)
+        gpu.read_pixels(0, y, mut b)
+        for x in 0..w {
+            if a[x] != 0 { painted = true }
+            if a[x] != b[x] {
+                if verbose && changed < 6 {
+                    std.sys.Stdio.eprintln("x=$x y=$y cpu=${a[x]} gpu=${b[x]}")
+                }
+                changed += 1
+            }
+        }
+    }
+    assert painted
+    changed
+}
+
+priv const WARMUP_PAIRS:u64 = 5
+priv const FRAME_PAIRS:u64 = 31
+
+// All arrays remain in iteration order in the JSON report. Metal wall time
+// includes the encoder, submission and completion wait. GPU time is a
+// separate device interval, or zero when driver timestamps are unavailable.
+@derive(std.Json)
+priv struct FrameSamples {
+    view: str
+    width: u64
+    height: u64
+    scale: u64
+    warmup_pairs: u64 = WARMUP_PAIRS
+    compared_pixels: u64
+    changed_pixels: u64 = 0
+    software_ns: Vec<u64> = []
+    metal_ns: Vec<u64> = []
+    device_ns: Vec<u64> = []
+}
+
+priv fn frame_case(spec:FrameCase, icons:hemlock.ink.Cache) -> u64
+    needs { hemlock.ink.Graphics, hemlock.native.Mac, haven_files.Darwin, std.sys.Stdio } {
+    let w = spec.width * spec.scale
+    let h = spec.height * spec.scale
+    let scale = spec.scale.to_f64()
+    let stride = ((w*4 + 255)/256)*256
+    let software = hemlock.ink.begin(0, w, h, stride, scale)
+    defer software.end()
+    let readback = hemlock.ink.begin(0, w, h, stride, scale)
+    defer readback.end()
+    let win = hemlock.native.gpu_target(w, h, hemlock.ink.shader())
+    assert win.gpu_ready()
+    defer hemlock.native.close(mut win)
+    hemlock.ink.reset_gpu(win.gpu_buffer(),win.gpu_capacity())
+    let a = frame_scene(spec)
+    let b = frame_scene(spec)
+    let pairs = FRAME_PAIRS + WARMUP_PAIRS
+    let samples = FrameSamples {
+        view:spec.name.clone(), width:w, height:h, scale:spec.scale, compared_pixels:pairs*w*h
+    }
+    for i in 0..pairs {
+        let pool = hemlock.native.Mac.push()
+        defer hemlock.native.Mac.pop(pool)
+        a.position(i)
+        b.position(i)
+        // Alternate which backend goes first. Compare completed in-memory
+        // frames, excluding fixture setup, presentation, readback and diff.
+        for step in 0..2 {
+            if (i+step)%2 == 0 {
+                let start = std.perf.now_ns()
+                let c = hemlock.ink.begin(software.bitmap_data(), w, h, stride, scale)
+                a.draw(spec, c, icons)
+                let elapsed = std.perf.now_ns()-start
+                if i >= WARMUP_PAIRS { samples.software_ns.push(elapsed) }
+            } else {
+                let start = std.perf.now_ns()
+                // Follow the same atlas growth policy as a live window.
+                let recycled = false
+                loop {
+                    let c = hemlock.ink.begin_gpu(win.gpu_buffer(), win.gpu_capacity(), w, h, scale)
+                    b.draw(spec, c, icons)
+                    if c.gpu_ok() { break }
+                    if recycled {
+                        assert win.gpu_capacity() < 268435456
+                        assert win.reserve_gpu(win.gpu_capacity()*2)
+                    }
+                    hemlock.ink.reset_gpu(win.gpu_buffer(), win.gpu_capacity())
+                    recycled = true
+                }
+                assert hemlock.native.draw_gpu(mut win)
+                let elapsed = std.perf.now_ns()-start
+                if i >= WARMUP_PAIRS {
+                    samples.metal_ns.push(elapsed)
+                    samples.device_ns.push(win.gpu_time_ns())
+                }
+            }
+        }
+        assert hemlock.native.read_gpu(win, readback.bitmap_data(), stride)
+        samples.changed_pixels += frame_difference(software, readback, w, h, samples.changed_pixels == 0)
+    }
+    std.sys.Stdio.eprintln(std.json.encode(samples))
+    samples.software_ns.sort()
+    samples.metal_ns.sort()
+    samples.device_ns.sort()
+    let p50 = FRAME_PAIRS / 2
+    let p95 = (FRAME_PAIRS * 95 + 99)/100 - 1
+    let cpu = samples.software_ns
+    let gpu = samples.metal_ns
+    let name = spec.name
+    let device = samples.device_ns[p50]/1000
+    std.sys.Stdio.eprintln("$name ${w}x$h pairs=$FRAME_PAIRS cpu_us=${cpu[p50]/1000} metal_us=${gpu[p50]/1000} cpu_p95_us=${cpu[p95]/1000} metal_p95_us=${gpu[p95]/1000} device_us=$device changed=${samples.changed_pixels}/${pairs*w*h}")
+    samples.changed_pixels
+}
+
+test "Metal frame parity and completed render time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, hemlock.native.Mac, haven_files.Darwin, hemlock.ink.Graphics } {
+        if (std.sys.Env.var("HAVEN_METAL_BENCH") ?? "") != "1" { return }
+        let pool = hemlock.native.Mac.push()
+        defer hemlock.native.Mac.pop(pool)
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let picture = haven_files.join(dir.path(), "Sample.bmp")
+        frame_picture(picture)
+        let icons = hemlock.ink.Cache.new()
+        frame_icons(icons, picture)
+        let changed = 0u64
+        for spec in [
+            FrameCase { name:"list" },
+            FrameCase { name:"grid", view:"Grid" },
+            FrameCase { name:"columns", view:"Columns" },
+            FrameCase { name:"home", home:true },
+            FrameCase { name:"narrow", width:900, height:560 },
+            FrameCase { name:"overflow", width:900, height:560, tabs:20 },
+            FrameCase { name:"code", code:true },
+            FrameCase { name:"settings", width:560, height:560, settings:true },
+            FrameCase { name:"palette", field:.Palette },
+            FrameCase { name:"retina", scale:2 },
+            FrameCase { name:"image", view:"Grid", scale:2, picture:picture.clone() }
+        ] {
+            changed += frame_case(spec, icons)
+        }
+        icons.release()
+        assert changed == 0
+    }
+}
