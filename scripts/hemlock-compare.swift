@@ -23,7 +23,7 @@ import ImageIO
 let help = """
 Usage: hemlock-compare BASELINE.app [CANDIDATE.app] --out NEW_DIRECTORY
   [--views list,grid,columns,start,settings,narrow,overflow] [--metrics-only | --paired-captures]
-  [--runs 1] [--warmups 0] [--tabs 20] [--extra-files 0] [--settle-ms 2000]
+  [--display 0] [--runs 1] [--warmups 0] [--tabs 20] [--extra-files 0] [--settle-ms 2000]
 """
 
 struct Failure: Error, CustomStringConvertible {
@@ -36,7 +36,7 @@ struct Options {
     var apps: [URL] = []
     var views = all
     var captures = true, paired = false
-    var runs = 1, warmups = 0, tabs = 20, extraFiles = 0, settle = 2000
+    var display = 0, runs = 1, warmups = 0, tabs = 20, extraFiles = 0, settle = 2000
     let output: URL
 
     init(_ args: [String]) throws {
@@ -56,6 +56,7 @@ struct Options {
             case "--views": views = try value().components(separatedBy: ",")
             case "--metrics-only": captures = false
             case "--paired-captures": paired = true
+            case "--display": display = try number(0...255)
             case "--runs": runs = try number(1...100)
             case "--warmups": warmups = try number(0...20)
             case "--tabs": tabs = try number(1...100)
@@ -261,7 +262,9 @@ func configuration(_ fixture: Fixture, _ view: String, _ opts: Options, _ root: 
     config.addsToRecentItems = false
     config.activates = false
     config.promptsUserIfNeeded = false
-    config.environment = try fixture.configure(root.appendingPathComponent(UUID().uuidString), view, opts.tabs)
+    var environment = try fixture.configure(root.appendingPathComponent(UUID().uuidString), view, opts.tabs)
+    environment["HAVEN_DISPLAY"] = String(opts.display)
+    config.environment = environment
     return config
 }
 
@@ -311,6 +314,7 @@ struct Median: Codable {
 
 struct Report: Codable {
     let pairedCaptures: Bool
+    let display: Int, backingScale: Double
     let runs: Int, warmups: Int, settleMs: Int, overflowTabs: Int, extraFiles: Int
     let executableBytes: [String: Int]
     var samples: [Sample] = []
@@ -324,6 +328,9 @@ func median(_ values: [Double]) -> Double {
 }
 
 func runComparison(_ opts: Options) throws -> Int32 {
+    let screens = NSScreen.screens
+    guard screens.indices.contains(opts.display) else { throw Failure("Selected display is unavailable") }
+    let scale = screens[opts.display].backingScaleFactor
     let files = FileManager.default
     guard !files.fileExists(atPath: opts.output.path)
     else { throw Failure("Choose an unused output directory to avoid overwriting results") }
@@ -340,7 +347,8 @@ func runComparison(_ opts: Options) throws -> Int32 {
         sizes[label] = size
         print("\(label) executable \(size) bytes")
     }
-    var report = Report(pairedCaptures: opts.paired, runs: opts.runs, warmups: opts.warmups, settleMs: opts.settle,
+    var report = Report(pairedCaptures: opts.paired, display: opts.display, backingScale: scale,
+                        runs: opts.runs, warmups: opts.warmups, settleMs: opts.settle,
                         overflowTabs: opts.tabs, extraFiles: opts.extraFiles, executableBytes: sizes)
     let destination = opts.output.appendingPathComponent("report.json")
     for (index, view) in opts.views.enumerated() {

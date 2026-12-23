@@ -306,6 +306,7 @@ fn breadcrumbs(path: str) -> Vec<str> {
 fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.request += 1
     jobs.cancel_tags()
+    if s.field == .Tags { s.tag_edit.waiting = true }
     s.reveal_after_layout = false
     s.tag_reads = TagReads {}
     let path = s.tabs[s.active].path.clone()
@@ -362,7 +363,7 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
     if s.field == .Tags && s.tag_edit.waiting {
         let remaining = s.selected_paths()
         if remaining.len() != s.tag_edit.paths.len() {
-            // Never replay queued edits on a changed set of files.
+            // A changed selection invalidates the open editor.
             s.tag_edit = TagEdit {}
             s.field = .None
         } else { s.tag_status() }

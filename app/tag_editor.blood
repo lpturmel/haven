@@ -6,7 +6,6 @@ struct TagEdit {
     offset: f32 = 0.0
     color: u64 = 5
     waiting: bool = false
-    toggles: Vec<u64> = []
 }
 
 fn tag_swatch(i:u64) -> str {
@@ -56,18 +55,15 @@ fn Workspace.add_tag(mut s:Workspace,jobs:haven_files.Jobs,value:str) {
 }
 
 fn Workspace.toggle_tag(mut s:Workspace,jobs:haven_files.Jobs,i:u64) {
-    if i>=s.prefs.tags.len() { return }
-    if s.tag_edit.waiting { s.tag_edit.toggles.push(i); return }
+    if i>=s.prefs.tags.len() || s.field!=.Tags || s.tag_edit.paths.is_empty() { return }
     let tag=s.prefs.tags[i].clone()
+    if s.tag_edit.waiting {
+        s.change(jobs,.ToggleTag { paths:s.tag_edit.paths.clone(),tag:move tag })
+        return
+    }
     let count=s.tag_edit.counts.get(std.text.ascii_lower_str(tag.name)) ?? 0u64
     let add=count!=s.tag_edit.paths.len()
     s.apply_tag(jobs,tag,add)
-}
-
-fn Workspace.flush_tag_actions(mut s:Workspace,jobs:haven_files.Jobs) {
-    if s.tag_edit.toggles.is_empty() { return }
-    let toggles = std.mem.replace(mut s.tag_edit.toggles,[])
-    for i in toggles { s.toggle_tag(jobs,i) }
 }
 
 fn dialog_frame(mut v:Surface,c:hemlock.ink.Canvas,w:f32,h:f32) -> f32 needs { hemlock.ink.Graphics } {
@@ -167,5 +163,41 @@ test "setting a common tag preserves per-file tags, spelling and colors and can 
         let undone=haven_files.change(.Undo(move result.undo))
         assert undone.error.is_empty()
         assert haven_files.read_tags(a).len()==1 && haven_files.read_tags(b)[0].name=="Red"
+    }
+}
+
+test "dismissing tags before the read completes keeps the click on its original files" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home = dir.path()
+        let a = haven_files.join(home,"a")
+        let b = haven_files.join(home,"b")
+        std.sys.write_text(a,"") ?? { assert false }
+        std.sys.write_text(b,"") ?? { assert false }
+        let s = restore(haven_files.AppState { tags:haven_files.default_tags() },home,[home.clone()])
+        let jobs = haven_files.Jobs.at(home,"")
+        let red = s.prefs.tags[0].clone()
+        assert haven_files.write_tags(a,[red.clone()])
+        let listing = haven_files.Listing { deferred_tags:true,entries:[
+            haven_files.Entry { name:"a",path:a.clone() },haven_files.Entry { name:"b",path:b.clone() }
+        ] }
+        s.accept(0,move listing)
+        s.tabs[0].selected.all(2)
+        s.edit(jobs,.Tags)
+        assert s.tag_edit.waiting
+        s.toggle_tag(jobs,0)
+        s.dismiss(jobs)
+        s.tabs[0].selected.clear()
+        jobs.stop()
+        scope {
+            let worker = fork { jobs.serve() }
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+        assert haven_files.read_tags(a).len()==1 && haven_files.read_tags(b).len()==1
+        let result = haven_files.change(.ToggleTag { paths:[a.clone(),b.clone()],tag:move red })
+        assert result.error.is_empty()
+        assert haven_files.read_tags(a).is_empty() && haven_files.read_tags(b).is_empty()
     }
 }

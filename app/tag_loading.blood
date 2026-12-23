@@ -10,7 +10,6 @@ struct TagReads {
 }
 
 fn Workspace.fetch_tags(mut s: Workspace, jobs: haven_files.Jobs) {
-    if s.field == .Tags && !s.tag_edit.waiting { s.flush_tag_actions(jobs) }
     if s.tag_reads.ready.is_empty() || !s.tag_reads.pending.is_empty() { return }
     let tab = s.tabs[s.active]
     let all = tab.sort.rank("Tags").is_some()
