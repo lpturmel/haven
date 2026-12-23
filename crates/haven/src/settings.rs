@@ -3,13 +3,13 @@
 //! Every control writes straight to the persisted [`Store`]; open workspaces
 //! observe the store and pick changes up immediately (see `Workspace::new`).
 
-use gpui::{
+use haven_core::state::{AppState, ViewMode};
+use haven_ui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, actions, div, point, prelude::FluentBuilder, px, size,
 };
-use haven_core::state::{AppState, ViewMode};
 
 use crate::actions::{MakeDefaultViewer, RestoreFinder};
 use crate::store::Store;
@@ -169,7 +169,7 @@ fn row(
     label: &'static str,
     hint: Option<&'static str>,
     control: impl IntoElement,
-) -> gpui::Div {
+) -> haven_ui::Div {
     div()
         .flex()
         .items_center()
@@ -196,7 +196,7 @@ fn row(
         .child(div().flex_none().child(control))
 }
 
-fn group(t: &Theme, title: &'static str, rows: Vec<gpui::Div>) -> gpui::Div {
+fn group(t: &Theme, title: &'static str, rows: Vec<haven_ui::Div>) -> haven_ui::Div {
     div()
         .flex()
         .flex_col()
@@ -246,7 +246,7 @@ fn switch(
             Store::update(cx, |s| set(s, !on));
             cx.notify();
         }))
-        .child(div().size(px(16.)).rounded_full().bg(gpui::white()))
+        .child(div().size(px(16.)).rounded_full().bg(haven_ui::white()))
 }
 
 fn view_picker(current: ViewMode, cx: &mut Context<Settings>) -> impl IntoElement {
@@ -360,7 +360,7 @@ fn field(f: &Entity<TextField>, cx: &App) -> impl IntoElement {
         .child(f.clone())
 }
 
-fn on_main(cx: &mut App, action: Box<dyn gpui::Action>) {
+fn on_main(cx: &mut App, action: Box<dyn haven_ui::Action>) {
     if let Some(main) = cx.try_global::<MainWindow>().map(|m| m.0) {
         let _ = main.update(cx, |_, window, cx| {
             window.activate_window();
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(step_grid_icon(500., 0), GRID_ICON_MAX);
     }
 
-    fn init_settings_app(cx: &mut gpui::TestAppContext) {
+    fn init_settings_app(cx: &mut haven_ui::TestAppContext) {
         cx.update(|cx| {
             crate::store::init_test_env();
             cx.set_global(crate::theme::Theme::dark());
@@ -546,7 +546,7 @@ mod tests {
         });
     }
 
-    fn settings_handle(cx: &mut gpui::TestAppContext) -> WindowHandle<Settings> {
+    fn settings_handle(cx: &mut haven_ui::TestAppContext) -> WindowHandle<Settings> {
         cx.update(|cx| cx.try_global::<SettingsWindow>().and_then(|w| w.0))
             .expect("Settings window is open")
     }
@@ -554,8 +554,10 @@ mod tests {
     /// ⌘, pressed while Settings itself is the key window must not open a
     /// second Settings window. The action runs inside that window's own
     /// dispatch, while gpui has the window checked out.
-    #[gpui::test]
-    async fn open_settings_from_inside_settings_keeps_one_window(cx: &mut gpui::TestAppContext) {
+    #[haven_ui::test]
+    async fn open_settings_from_inside_settings_keeps_one_window(
+        cx: &mut haven_ui::TestAppContext,
+    ) {
         init_settings_app(cx);
         cx.update(open);
         cx.run_until_parked();
@@ -578,8 +580,8 @@ mod tests {
     }
 
     /// Once Settings is closed, ⌘, opens a fresh one (and only one).
-    #[gpui::test]
-    async fn open_settings_after_close_opens_a_new_window(cx: &mut gpui::TestAppContext) {
+    #[haven_ui::test]
+    async fn open_settings_after_close_opens_a_new_window(cx: &mut haven_ui::TestAppContext) {
         init_settings_app(cx);
         cx.update(open);
         cx.run_until_parked();
@@ -596,8 +598,8 @@ mod tests {
         assert_ne!(settings_handle(cx).window_id(), first.window_id());
     }
 
-    #[gpui::test]
-    async fn font_smoothing_switch_applies_live(cx: &mut gpui::TestAppContext) {
+    #[haven_ui::test]
+    async fn font_smoothing_switch_applies_live(cx: &mut haven_ui::TestAppContext) {
         cx.update(|cx| {
             crate::store::init_test_env();
             cx.set_global(crate::theme::Theme::dark());
@@ -605,14 +607,14 @@ mod tests {
             Store::update(cx, |s| s.font_smoothing = true);
             crate::apply_font_smoothing(cx);
         });
-        assert!(gpui::font_smoothing());
+        assert!(haven_ui::font_smoothing());
         let (_view, cx) = cx.add_window_view(Settings::new);
         // What the switch does: write the store; the window applies it.
         cx.update(|_, cx| Store::update(cx, |s| s.font_smoothing = false));
         cx.run_until_parked();
-        assert!(!gpui::font_smoothing());
+        assert!(!haven_ui::font_smoothing());
         cx.update(|_, cx| Store::update(cx, |s| s.font_smoothing = true));
         cx.run_until_parked();
-        assert!(gpui::font_smoothing());
+        assert!(haven_ui::font_smoothing());
     }
 }

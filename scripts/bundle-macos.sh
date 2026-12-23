@@ -23,8 +23,15 @@ cp "${ROOT_DIR}/assets/Info.plist.template" "${BUNDLE_DIR}/Contents/Info.plist"
 cp "${ROOT_DIR}/assets/AppIcon.icns" "${BUNDLE_DIR}/Contents/Resources/AppIcon.icns"
 chmod +x "${MACOS_DIR}/haven"
 
+# The Mach-O linker leaves local symbols in the executable even with
+# Cargo's strip profile. Keep the development binary intact for profiling.
+if [[ "${PROFILE}" == "release" ]]; then
+    /usr/bin/strip "${MACOS_DIR}/haven"
+fi
+
 if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "${BUNDLE_DIR}" >/dev/null 2>&1 || true
+    codesign --force --deep --sign - "${BUNDLE_DIR}"
+    codesign --verify --strict "${BUNDLE_DIR}"
 fi
 
 echo "Built ${BUNDLE_DIR}"

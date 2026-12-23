@@ -1,57 +1,20 @@
 //! Detail list view with sortable, multi-key column headers.
 
-use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder, px, uniform_list,
-};
 use haven_core::kind::kind_label;
 use haven_core::{SortKey, fmt};
+use haven_ui::{
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, canvas, div,
+    prelude::FluentBuilder, px, uniform_list,
+};
 
 use super::{drag_payload, drag_preview, entry_icon_el, file_drop_target};
+use crate::hemlock_views::{self, ListLayout};
 use crate::store::Store;
-use crate::tab::{Location, Tab};
+use crate::tab::Tab;
 use crate::theme::theme;
 use crate::ui::Ellipsis as _;
-use crate::ui::{empty_state, icon, tag_dot};
-
-pub const ROW_H: f32 = 26.;
-const DATE_W: f32 = 150.;
-const SIZE_W: f32 = 76.;
-const KIND_W: f32 = 120.;
-/// The Name column never gets narrower than this; optional columns are
-/// dropped instead.
-const NAME_MIN_W: f32 = 180.;
-/// Horizontal padding around the columns (list padding plus row padding).
-const H_PAD: f32 = 20.;
-
-/// Which optional columns fit beside a readable Name column. When the list
-/// is narrow, Kind goes first, then Date Modified, then Size, so names never
-/// collapse under the other columns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Columns {
-    pub date: bool,
-    pub size: bool,
-    pub kind: bool,
-}
-
-impl Columns {
-    pub fn for_width(width: f32) -> Columns {
-        // Not measured yet (first frame): show everything.
-        if width <= 0. {
-            return Columns {
-                date: true,
-                size: true,
-                kind: true,
-            };
-        }
-        let room = width - H_PAD - NAME_MIN_W;
-        let size = room >= SIZE_W;
-        let date = room >= SIZE_W + DATE_W;
-        let kind = room >= SIZE_W + DATE_W + KIND_W;
-        Columns { date, size, kind }
-    }
-}
+use crate::ui::{icon, tag_dot};
 
 fn header_cell(
     tab: &Tab,
@@ -92,7 +55,7 @@ fn header_cell(
                 )
             })
         })
-        .on_click(cx.listener(move |tab, ev: &gpui::ClickEvent, _, cx| {
+        .on_click(cx.listener(move |tab, ev: &haven_ui::ClickEvent, _, cx| {
             tab.click_sort(key, ev.modifiers().shift, cx);
         }));
     cell = match width {
@@ -102,64 +65,53 @@ fn header_cell(
     cell.into_any_element()
 }
 
-pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> AnyElement {
+pub fn render(tab: &mut Tab, placeholder: Option<AnyElement>, cx: &mut Context<Tab>) -> AnyElement {
     let t = theme(cx).clone();
-    let cols = Columns::for_width(tab.list_width);
+    let cols = hemlock_views::list(tab.list_width);
     let entity = cx.entity();
     let header = div()
         .flex()
         .flex_none()
         .items_center()
-        .h(px(28.))
-        .px(px(10.))
+        .h(px(cols.header))
+        .px(px(cols.inset))
         .border_b_1()
         .border_color(t.divider)
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .child(header_cell(tab, SortKey::Name, "Name", None, false, cx))
-        .when(cols.date, |d| {
+        .when(cols.date > 0., |d| {
             d.child(header_cell(
                 tab,
                 SortKey::Modified,
                 "Date Modified",
-                Some(DATE_W),
+                Some(cols.date),
                 false,
                 cx,
             ))
         })
-        .when(cols.size, |d| {
+        .when(cols.size > 0., |d| {
             d.child(header_cell(
                 tab,
                 SortKey::Size,
                 "Size",
-                Some(SIZE_W),
+                Some(cols.size),
                 true,
                 cx,
             ))
         })
-        .when(cols.kind, |d| {
+        .when(cols.kind > 0., |d| {
             d.child(header_cell(
                 tab,
                 SortKey::Kind,
                 "Kind",
-                Some(KIND_W),
+                Some(cols.kind),
                 false,
                 cx,
             ))
         });
 
-    let body: AnyElement = if let Some(err) = &tab.error {
-        empty_state("triangle-alert", err.clone(), cx)
-    } else if tab.entries.is_empty() && !tab.loading {
-        let msg = if !tab.filter.is_empty() {
-            format!("No items match “{}”", tab.filter)
-        } else if matches!(tab.location, Location::Tag(_)) {
-            "No items with this tag".to_string()
-        } else {
-            "This folder is empty".to_string()
-        };
-        empty_state("folder-open", msg, cx)
-    } else {
+    let body = placeholder.unwrap_or_else(|| {
         uniform_list(
             "list-rows",
             tab.entries.len(),
@@ -167,13 +119,14 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
                 range.map(|ix| row(tab, ix, cols, cx)).collect::<Vec<_>>()
             }),
         )
+        .with_fixed_item_height(px(cols.row))
         .track_scroll(tab.scroll.clone())
         .size_full()
-        .px(px(6.))
+        .px(px(cols.inset - cols.row_pad))
         .pt(px(4.))
         .pb(px(12.))
         .into_any_element()
-    };
+    });
 
     let dest = tab.dir().map(|d| d.to_path_buf());
     div()
@@ -188,7 +141,7 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
                 move |bounds, _, cx| {
                     let w = f32::from(bounds.size.width);
                     entity.update(cx, |tab, cx| {
-                        if Columns::for_width(tab.list_width) != Columns::for_width(w) {
+                        if w != tab.list_width && cols != hemlock_views::list(w) {
                             cx.notify();
                         }
                         tab.list_width = w;
@@ -221,7 +174,7 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
                 .when_some(dest, |d, dest| {
                     file_drop_target(
                         d,
-                        gpui::transparent_black(),
+                        haven_ui::transparent_black(),
                         cx,
                         move |tab, dropped, _, cx| tab.drop_on(dest.clone(), dropped, cx),
                     )
@@ -231,29 +184,22 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
         .into_any_element()
 }
 
-fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyElement {
+fn row(tab: &mut Tab, ix: usize, cols: ListLayout, cx: &mut Context<Tab>) -> AnyElement {
     let t = theme(cx).clone();
-    let entry = tab.entries[ix].clone();
+    let payload = drag_payload(tab, ix, cx);
+    let entry = &tab.entries[ix];
     let selected = tab.selection.contains(&ix);
     let focused = tab.cursor == Some(ix);
-    let tags = entry.tags.clone();
-    let store_tags = Store::get(cx).tags.clone();
-    let size = match entry.effective_size() {
-        Some(s) => fmt::size(s),
-        None if tab.sizing && entry.is_dir => "…".into(),
-        None => "--".into(),
-    };
-    let icon_el = entry_icon_el(&entry, 18., cx);
-    let navigable = entry.is_navigable();
-    let path = entry.path.clone();
-    let payload = drag_payload(tab, ix);
+    let icon_el = entry_icon_el(entry, 18., cx);
+    let store_tags = &Store::get(cx).tags;
     let muted = if entry.hidden { 0.55 } else { 1.0 };
 
     div()
         .id(ix)
+        .debug_selector(|| format!("list-row-{ix}"))
         .w_full()
-        .h(px(ROW_H))
-        .px(px(4.))
+        .h(px(cols.row))
+        .px(px(cols.row_pad))
         .flex()
         .items_center()
         .rounded(px(6.))
@@ -263,7 +209,7 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
         // The cursor ring is a border on every row (transparent unless it
         // is the cursor), so it doesn't shift the row's content by a pixel.
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(haven_ui::transparent_black())
         .when(focused && !selected, |d| d.border_color(t.selection))
         .on_mouse_down(
             MouseButton::Left,
@@ -281,7 +227,8 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
         )
         .on_click(cx.listener(move |tab, _, _, cx| tab.click_item(ix, cx)))
         .on_drag(payload, |files, _, _, cx| drag_preview(files, cx))
-        .when(navigable, |d| {
+        .when(entry.is_navigable(), |d| {
+            let path = entry.path.clone();
             file_drop_target(d, t.selection, cx, move |tab, dropped, _, cx| {
                 if !dropped.paths.contains(&path) {
                     tab.drop_on(path.clone(), dropped, cx);
@@ -308,7 +255,7 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
                 .when(entry.is_symlink, |d| {
                     d.child(icon("link").size(px(11.)).text_color(t.text_faint))
                 })
-                .children(tags.iter().map(|tag| {
+                .children(entry.tags.iter().map(|tag| {
                     let color = store_tags
                         .iter()
                         .find(|s| s.name == tag.name)
@@ -317,10 +264,10 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
                     tag_dot(t.tag(color), px(8.))
                 })),
         )
-        .when(cols.date, |d| {
+        .when(cols.date > 0., |d| {
             d.child(
                 div()
-                    .w(px(DATE_W))
+                    .w(px(cols.date))
                     .flex_none()
                     .px(px(6.))
                     .ellipsis()
@@ -328,10 +275,15 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
                     .child(fmt::date(entry.modified)),
             )
         })
-        .when(cols.size, |d| {
+        .when(cols.size > 0., |d| {
+            let size = match entry.effective_size() {
+                Some(s) => fmt::size(s),
+                None if tab.sizing && entry.is_dir => "…".into(),
+                None => "--".into(),
+            };
             d.child(
                 div()
-                    .w(px(SIZE_W))
+                    .w(px(cols.size))
                     .flex_none()
                     .px(px(6.))
                     .flex()
@@ -340,15 +292,15 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
                     .child(size),
             )
         })
-        .when(cols.kind, |d| {
+        .when(cols.kind > 0., |d| {
             d.child(
                 div()
-                    .w(px(KIND_W))
+                    .w(px(cols.kind))
                     .flex_none()
                     .px(px(6.))
                     .ellipsis()
                     .text_color(t.text_muted)
-                    .child(kind_label(&entry)),
+                    .child(kind_label(entry)),
             )
         })
         .into_any_element()
@@ -357,6 +309,35 @@ fn row(tab: &mut Tab, ix: usize, cols: Columns, cx: &mut Context<Tab>) -> AnyEle
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tab::Location;
+
+    // Keep the original thresholds as an independent regression oracle.
+    const DATE_W: f32 = 150.;
+    const SIZE_W: f32 = 76.;
+    const KIND_W: f32 = 120.;
+    /// The Name column never gets narrower than this; optional columns are
+    /// dropped instead.
+    const NAME_MIN_W: f32 = 180.;
+    /// Horizontal padding around the columns (list padding plus row padding).
+    const H_PAD: f32 = 20.;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Columns {
+        date: bool,
+        size: bool,
+        kind: bool,
+    }
+
+    impl Columns {
+        fn for_width(width: f32) -> Self {
+            let plan = hemlock_views::list(width);
+            Self {
+                date: plan.date > 0.,
+                size: plan.size > 0.,
+                kind: plan.kind > 0.,
+            }
+        }
+    }
 
     #[test]
     fn wide_list_shows_every_column() {
@@ -409,7 +390,7 @@ mod tests {
     use crate::actions::TogglePreview;
     use crate::views::start::StartData;
     use crate::workspace::Workspace;
-    use gpui::{Entity, TestAppContext, VisualTestContext, size};
+    use haven_ui::{Entity, TestAppContext, VisualTestContext, size};
 
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -446,7 +427,7 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn list_width_follows_the_window_and_the_preview(cx: &mut TestAppContext) {
         init(cx);
         let root = std::fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();

@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::anyhow;
 use cocoa::appkit::CGFloat;
-use collections::HashMap;
+use collections::{FxHashMap, HashMap};
 use core_foundation::{
     attributed_string::CFMutableAttributedString,
     base::{CFRange, TCFType},
@@ -60,10 +60,15 @@ fn smoothing_applies(params: &RenderGlyphParams) -> bool {
 
 /// HAVEN PATCH: coverage from a white-on-black RGBX bitmap (the brightest
 /// channel, so any colour fringing still counts as ink).
-fn smoothed_rgb_to_alpha(rgbx: &[u8]) -> Vec<u8> {
-    rgbx.chunks_exact(4)
-        .map(|p| p[0].max(p[1]).max(p[2]))
-        .collect()
+fn smoothed_rgb_to_alpha(rgbx: &mut Vec<u8>) {
+    // Compact in place after CoreText releases the context. Each output
+    // byte lands before the next input pixel, and upload consumes it now.
+    let pixel_count = rgbx.len() / 4;
+    for i in 0..pixel_count {
+        let p = &rgbx[i * 4..i * 4 + 3];
+        rgbx[i] = p[0].max(p[1]).max(p[2]);
+    }
+    rgbx.truncate(pixel_count);
 }
 
 pub(crate) struct MacTextSystem(RwLock<MacTextSystemState>);
@@ -75,10 +80,21 @@ struct FontKey {
     font_fallbacks: Option<FontFallbacks>,
 }
 
+// HAVEN PATCH: reuse the exact sized CTFont and scaled metrics across the
+// many short lines of a list. Font IDs are append-only and include features.
+struct SizedFace {
+    font: CTFont,
+    ascent: f32,
+    descent: f32,
+}
+
+const MAX_SIZED_FACES: usize = 64;
+
 struct MacTextSystemState {
     memory_source: MemSource,
     system_source: SystemSource,
     fonts: Vec<FontKitFont>,
+    sized_faces: FxHashMap<(FontId, u32), SizedFace>,
     font_selections: HashMap<Font, FontId>,
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
@@ -93,6 +109,7 @@ impl MacTextSystem {
             memory_source: MemSource::empty(),
             system_source: SystemSource::new(),
             fonts: Vec::new(),
+            sized_faces: FxHashMap::default(),
             font_selections: HashMap::default(),
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
@@ -359,8 +376,14 @@ impl MacTextSystemState {
         // leave a pixel of room on every side.
         if smoothing_applies(params) && bounds.size.width.0 > 0 && bounds.size.height.0 > 0 {
             Ok(Bounds {
-                origin: point(bounds.origin.x - DevicePixels(1), bounds.origin.y - DevicePixels(1)),
-                size: size(bounds.size.width + DevicePixels(2), bounds.size.height + DevicePixels(2)),
+                origin: point(
+                    bounds.origin.x - DevicePixels(1),
+                    bounds.origin.y - DevicePixels(1),
+                ),
+                size: size(
+                    bounds.size.width + DevicePixels(2),
+                    bounds.size.height + DevicePixels(2),
+                ),
             })
         } else {
             Ok(bounds)
@@ -462,17 +485,29 @@ impl MacTextSystemState {
             cx.set_should_subpixel_position_fonts(true);
             cx.set_allows_font_subpixel_quantization(false);
             cx.set_should_subpixel_quantize_fonts(false);
-            self.fonts[params.font_id.0]
-                .native_font()
-                .clone_with_font_size(f32::from(params.font_size) as CGFloat)
-                .draw_glyphs(
-                    &[params.glyph_id.0 as CGGlyph],
-                    &[CGPoint::new(
-                        (subpixel_shift.x / params.scale_factor) as CGFloat,
-                        (subpixel_shift.y / params.scale_factor) as CGFloat,
-                    )],
-                    cx,
-                );
+            // Fallback glyphs may have been resolved by CoreText itself,
+            // with no authored run in that font or size.
+            let uncached;
+            let font = match self
+                .sized_faces
+                .get(&(params.font_id, params.font_size.0.to_bits()))
+            {
+                Some(face) => &face.font,
+                None => {
+                    uncached = self.fonts[params.font_id.0]
+                        .native_font()
+                        .clone_with_font_size(f32::from(params.font_size) as CGFloat);
+                    &uncached
+                }
+            };
+            font.draw_glyphs(
+                &[params.glyph_id.0 as CGGlyph],
+                &[CGPoint::new(
+                    (subpixel_shift.x / params.scale_factor) as CGFloat,
+                    (subpixel_shift.y / params.scale_factor) as CGFloat,
+                )],
+                cx,
+            );
 
             if params.is_emoji {
                 // Convert from RGBA with premultiplied alpha to BGRA with straight alpha.
@@ -481,7 +516,7 @@ impl MacTextSystemState {
                 }
             } else if smooth {
                 // HAVEN PATCH: white-on-black RGB → single-channel coverage.
-                bytes = smoothed_rgb_to_alpha(&bytes);
+                smoothed_rgb_to_alpha(&mut bytes);
             }
 
             Ok((bitmap_size, bytes))
@@ -524,19 +559,28 @@ impl MacTextSystemState {
                 let utf16_end = string.char_len();
 
                 let cf_range = CFRange::init(utf16_start, utf16_end - utf16_start);
-                let font = &self.fonts[run.font_id.0];
-
-                let font_metrics = font.metrics();
-                let font_scale = font_size.0 / font_metrics.units_per_em as f32;
-                max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
-                max_descent = max_descent.max(-font_metrics.descent * font_scale);
+                let key = (run.font_id, font_size.0.to_bits());
+                // Bound retained native handles, including during animations
+                // that supply a different fractional font size every frame.
+                if self.sized_faces.len() >= MAX_SIZED_FACES && !self.sized_faces.contains_key(&key)
+                {
+                    self.sized_faces.clear();
+                }
+                let face = self.sized_faces.entry(key).or_insert_with(|| {
+                    let font = &self.fonts[run.font_id.0];
+                    let metrics = font.metrics();
+                    let scale = font_size.0 / metrics.units_per_em as f32;
+                    SizedFace {
+                        font: font.native_font().clone_with_font_size(font_size.into()),
+                        ascent: metrics.ascent * scale,
+                        descent: -metrics.descent * scale,
+                    }
+                });
+                max_ascent = max_ascent.max(face.ascent);
+                max_descent = max_descent.max(face.descent);
 
                 unsafe {
-                    string.set_attribute(
-                        cf_range,
-                        kCTFontAttributeName,
-                        &font.native_font().clone_with_font_size(font_size.into()),
-                    );
+                    string.set_attribute(cf_range, kCTFontAttributeName, &face.font);
                 }
             }
         }
@@ -554,6 +598,7 @@ impl MacTextSystemState {
                     .unwrap()
             };
             let font_id = self.id_for_native_font(font);
+            let is_emoji = self.is_emoji(font_id);
 
             let mut glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,
@@ -590,7 +635,7 @@ impl MacTextSystemState {
                     id: GlyphId(glyph_id as u32),
                     position: point(position.x as f32, position.y as f32).map(px),
                     index: ix_converter.utf8_ix,
-                    is_emoji: self.is_emoji(font_id),
+                    is_emoji,
                 });
             }
         }
@@ -768,6 +813,35 @@ mod lenient_font_attributes {
 #[cfg(test)]
 mod tests {
     use crate::{FontRun, GlyphId, MacTextSystem, PlatformTextSystem, font, px};
+
+    #[test]
+    fn compacting_coverage_reuses_the_rgbx_allocation() {
+        let mut bytes = vec![7, 23, 11, 255, 90, 7, 8, 0, 0, 0, 253, 1];
+        let data = bytes.as_ptr();
+        super::smoothed_rgb_to_alpha(&mut bytes);
+        assert_eq!(bytes, [23, 90, 253]);
+        assert_eq!(bytes.as_ptr(), data);
+    }
+
+    #[test]
+    fn sized_face_cache_is_bounded_and_preserves_fractional_sizes() {
+        let fonts = MacTextSystem::new();
+        let font_id = fonts.font_id(&font("Helvetica")).unwrap();
+        let runs = [FontRun { font_id, len: 4 }];
+        let measure = |size| fonts.layout_line("Test", px(size), &runs);
+        let original = measure(13.5);
+        assert_eq!(measure(13.5).width, original.width);
+        assert_eq!(fonts.0.read().sized_faces.len(), 1);
+        assert_ne!(measure(15.5).width, original.width);
+        for i in 0..=super::MAX_SIZED_FACES {
+            measure(10.0 + i as f32 / 8.);
+            assert!(fonts.0.read().sized_faces.len() <= super::MAX_SIZED_FACES);
+        }
+        let again = measure(13.5);
+        assert_eq!(again.width, original.width);
+        assert_eq!(again.ascent, original.ascent);
+        assert_eq!(again.descent, original.descent);
+    }
 
     #[test]
     fn test_layout_line_bom_char() {

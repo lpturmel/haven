@@ -1,8 +1,8 @@
 //! Dark palette tokens.
 
-use gpui::{App, Global, Hsla, hsla, rgb, rgba};
 use haven_core::TagColor;
 use haven_highlight::Style;
+use haven_ui::{App, Global, Hsla, hsla, rgb, rgba};
 
 #[derive(Clone)]
 pub struct Theme {

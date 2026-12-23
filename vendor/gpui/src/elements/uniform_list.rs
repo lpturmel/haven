@@ -41,6 +41,7 @@ where
     UniformList {
         item_count,
         item_to_measure_index: 0,
+        fixed_item_height: None,
         render_items: Box::new(render_range),
         decorations: Vec::new(),
         interactivity: Interactivity {
@@ -58,6 +59,7 @@ where
 pub struct UniformList {
     item_count: usize,
     item_to_measure_index: usize,
+    fixed_item_height: Option<Pixels>,
     render_items: Box<
         dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>,
     >,
@@ -447,14 +449,14 @@ impl Element for UniformList {
                         scroll_offset = *updated_scroll_offset
                     }
 
-                    let first_visible_element_ix =
-                        (-(scroll_offset.y + padding.top) / item_height).floor() as usize;
-                    let last_visible_element_ix = ((-scroll_offset.y + padded_bounds.size.height)
-                        / item_height)
-                        .ceil() as usize;
-
-                    let visible_range = first_visible_element_ix
-                        ..cmp::min(last_visible_element_ix, self.item_count);
+                    // HEMLOCK: compute the half-open interval once for the
+                    // viewport. Only visible children enter the element arena.
+                    let visible_range = hemlock::rows(
+                        self.item_count,
+                        -(scroll_offset.y + padding.top).0,
+                        (-scroll_offset.y + padded_bounds.size.height).0,
+                        item_height.0,
+                    );
 
                     let items = if y_flipped {
                         let flipped_range = self.item_count.saturating_sub(visible_range.end)
@@ -610,6 +612,16 @@ impl<T: UniformListDecoration + 'static> UniformListDecoration for Entity<T> {
 }
 
 impl UniformList {
+    /// Supply the exact stride for a full-width list. Avoids building
+    /// offscreen row zero during layout and prepaint, which would otherwise
+    /// keep its decoded images alive. Intrinsic horizontal sizing still
+    /// measures its chosen row.
+    pub fn with_fixed_item_height(mut self, height: Pixels) -> Self {
+        assert!(height.0.is_finite() && height > Pixels::ZERO);
+        self.fixed_item_height = Some(height);
+        self
+    }
+
     /// Selects a specific list item for measurement.
     pub fn with_width_from_item(mut self, item_index: Option<usize>) -> Self {
         self.item_to_measure_index = item_index.unwrap_or(0);
@@ -655,6 +667,15 @@ impl UniformList {
     ) -> Size<Pixels> {
         if self.item_count == 0 {
             return Size::default();
+        }
+
+        if let Some(height) = self.fixed_item_height
+            && matches!(
+                self.horizontal_sizing_behavior,
+                ListHorizontalSizingBehavior::FitList
+            )
+        {
+            return size(list_width.unwrap_or_default(), height);
         }
 
         let item_ix = cmp::min(self.item_to_measure_index, self.item_count - 1);

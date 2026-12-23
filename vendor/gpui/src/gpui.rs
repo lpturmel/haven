@@ -13,7 +13,6 @@ mod app;
 mod arena;
 mod asset_cache;
 mod assets;
-mod bounds_tree;
 mod color;
 /// The default colors used by GPUI.
 pub mod colors;
@@ -79,6 +78,8 @@ pub use executor::*;
 pub use geometry::*;
 pub use global::*;
 pub use gpui_macros::{AppContext, IntoElement, Render, VisualContext, register_action, test};
+/// The same Blood kernel used internally by the host for input and paint.
+pub use hemlock;
 pub use http_client;
 pub use input::*;
 pub use inspector::*;

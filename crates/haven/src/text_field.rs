@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use haven_ui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
@@ -656,7 +656,7 @@ impl Element for TextElement {
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
+        _: Option<&haven_ui::InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
@@ -669,7 +669,7 @@ impl Element for TextElement {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
+        _: Option<&haven_ui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         window: &mut Window,
@@ -780,7 +780,7 @@ impl Element for TextElement {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
+        _: Option<&haven_ui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
@@ -793,7 +793,7 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        window.with_content_mask(Some(haven_ui::ContentMask { bounds }), |window| {
             if let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection)
             }
@@ -873,9 +873,9 @@ impl Focusable for TextField {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use haven_ui::TestAppContext;
 
-    #[gpui::test]
+    #[haven_ui::test]
     fn word_motion_and_stem_selection(cx: &mut TestAppContext) {
         let field = cx.new(|cx| TextField::new("", cx));
         field.update(cx, |f, cx| {
@@ -892,7 +892,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     fn word_motion_steps_over_multibyte_separators(cx: &mut TestAppContext) {
         let field = cx.new(|cx| TextField::new("", cx));
         field.update(cx, |f, cx| {
@@ -903,7 +903,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     fn undo_redo_and_ime_selection(cx: &mut TestAppContext) {
         cx.update(|cx| {
             bind_keys(cx);

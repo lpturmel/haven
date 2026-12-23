@@ -1,6 +1,6 @@
 # Haven
 
-A fast, keyboard-first file manager for macOS, built in Rust with [GPUI](https://www.gpui.rs/).
+A fast, keyboard-first file manager for macOS, built with [Hemlock](https://github.com/lpturmel/hemlock), Blood and Rust.
 
 - Frosted-glass sidebar, a rounded dark main card, and tabs.
 - **Path bar** showing breadcrumbs of the resolved absolute path.
@@ -19,6 +19,10 @@ A fast, keyboard-first file manager for macOS, built in Rust with [GPUI](https:/
 - Can be the system's default file viewer (`NSFileViewer`) and folder handler.
 
 ## Build
+
+Use Apple silicon macOS, Xcode command line tools, stable Rust with edition 2024 and [Blood 0.0.19](https://github.com/anomalyco/blood). Cargo builds the pinned Hemlock core and Haven's own Blood views automatically. It uses `BLOOD` if set to an absolute compiler path, then `~/.blood/bin/blood`, then `blood` on PATH. The first build needs access to GitHub and crates.io.
+
+Hemlock handles scene ordering, GPU batch planning, hit testing and virtual ranges. Haven's Blood code lays out the tab strip, breadcrumbs, list and grid. The Rust host still uses a local GPUI 0.2.2 fork for elements, events, text, AppKit and Metal. See [the port and its measurements](docs/HEMLOCK.md) and [host history](vendor/gpui/HAVEN_PATCHES.md).
 
 ```bash
 cargo run -p haven                  # dev
@@ -45,6 +49,7 @@ iconutil -c icns -o assets/AppIcon.icns AppIcon.iconset && rm -r AppIcon.iconset
 ## Test
 
 ```bash
+(cd crates/haven/ui && blood check && blood test)
 cargo test --workspace
 cargo test --release -p haven-core --test perf -- --ignored --nocapture
 cargo test --release -p haven-highlight --test perf -- --ignored --nocapture
@@ -78,5 +83,4 @@ cargo test --release -p haven-highlight --test perf -- --ignored --nocapture
 
 ## Known limitations
 
-- GPUI 0.2.2 cannot start drags *out* to other apps. Drops *into* Haven and drags inside it work.
 - The `public.folder` handler change takes effect the next time LaunchServices refreshes, which may require logging out and back in.

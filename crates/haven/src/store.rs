@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use gpui::{App, Global};
 use haven_core::state::AppState;
+use haven_ui::{App, Global};
 
 pub struct Store {
     pub state: AppState,

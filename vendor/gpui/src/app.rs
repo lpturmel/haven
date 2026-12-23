@@ -1268,6 +1268,9 @@ impl App {
             for (entity_id, mut entity) in dropped {
                 self.observers.remove(&entity_id);
                 self.event_listeners.remove(&entity_id);
+                // HAVEN PATCH: a released entity cannot invalidate a window.
+                // Retaining its map leaks one allocation per retired image lease.
+                self.window_invalidators_by_entity.remove(&entity_id);
                 for release_callback in self.release_listeners.remove(&entity_id) {
                     release_callback(entity.as_mut(), self);
                 }
@@ -1374,6 +1377,15 @@ impl App {
             if window.removed {
                 cx.window_handles.remove(&id);
                 cx.windows.remove(id);
+                // HAVEN PATCH: remove this window's references even for
+                // entities that outlive it or are shared with another window.
+                if let Some(entities) = cx.tracked_entities.remove(&id) {
+                    for entity in entities {
+                        if let Some(windows) = cx.window_invalidators_by_entity.get_mut(&entity) {
+                            windows.remove(&id);
+                        }
+                    }
+                }
 
                 cx.window_closed_observers.clone().retain(&(), |callback| {
                     callback(cx);

@@ -1,0 +1,7 @@
+{
+  "description": "At 900×560 with large icons, the grid must wrap at the edge of the content area. The first row, the last visible partial row and the two-line labels should be clipped only at the viewport boundary.",
+  "view": "Grid",
+  "size": "900x560",
+  "state": {"grid_icon_size": 128},
+  "args": ["$FIXTURE"]
+}

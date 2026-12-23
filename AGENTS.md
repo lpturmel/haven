@@ -1,6 +1,6 @@
 # Haven — agent guide
 
-Haven is a macOS file manager written in Rust with GPUI (`gpui = "=0.2.2"`). It is meant to replace Finder.
+Haven is a macOS file manager written in Rust and Blood using [Hemlock](https://github.com/lpturmel/hemlock) and a GPUI-derived macOS host. It is meant to replace Finder.
 The design plan lives in `docs/PLAN.md`.
 
 ## Autonomy
@@ -20,12 +20,12 @@ Don't stop to ask "should I continue?" or "ok to merge?". Decide, act, and repor
 - `crates/haven-core`: filesystem logic. It has no gpui dependency, covering listing, sorting, path resolution, tags, volumes, recents, file operations, fuzzy find, watching and persisted state.
 - `crates/haven-highlight`: tree-sitter syntax highlighting for the preview pane.
 - `crates/haven-macos`: objc2 / AppKit glue for file icons, trash and default-viewer registration.
-- `crates/haven`: the GPUI app (binary `haven`).
+- `crates/haven`: the app (binary `haven`). `ui/` contains Blood view plans. `build.rs` uses Blood 0.0.19 to build them. Run `blood check && blood test` in that directory for view changes.
 - `scripts/bundle-macos.sh`: builds `target/bundle/Haven.app`.
 - `scripts/visual-check.sh`: bundles, launches and screenshots the app per view and per scenario in `scripts/visual-scenarios/*.json` (format in `scripts/visual-scenario.py`), and checks sidebar legibility (tier 3). A UI change adds a scenario for what it changes, so later runs keep capturing it.
 - `factory/`: the software factory (`/factory`). For jobs on the `ui` surface its gate runs `factory/visual.sh` (the visual check on the job's branch) and the ui-reviewer judges the captures.
 - `scripts/text-render-compare.swift`: offscreen comparison of stock gpui, Haven (font smoothing) and AppKit text, with a softness metric.
-- `vendor/gpui`: gpui 0.2.2 with small, marked patches (font smoothing; synthetic drag ends when no button is held), used through `[patch.crates-io]` and excluded from the workspace. Read `vendor/gpui/HAVEN_PATCHES.md` before touching or upgrading it.
+- `vendor/gpui`: the local `haven-ui` host derived from GPUI 0.2.2. It depends on Hemlock at a fixed Git revision and is excluded from the workspace. Read `vendor/gpui/HAVEN_PATCHES.md` before touching or upgrading it.
 - `.claude/skills/verify`: the `/verify` skill. It covers 3-tier validation plus per-feature runbooks (eject, drag and drop, settings, fonts, hover and layout).
 
 ## Rules
@@ -45,7 +45,7 @@ Don't stop to ask "should I continue?" or "ok to merge?". Decide, act, and repor
 1. Work on a feature branch and open a PR against `main`.
 2. **After creating a PR, start a fresh session (with no context from the authoring session) to validate the feature.** The validator follows the `/verify` skill (`.claude/skills/verify/SKILL.md`), runs all three tiers and posts the results as a PR comment. When a PR bundles several features, start one validation session per feature so each gets an unanchored look:
    1. **Unit tests:** `cargo test --workspace`. The PR must add or extend tests for the logic it changes, mostly in `haven-core`.
-   2. **Integration tests:** GPUI view tests using gpui `test-support` / `TestAppContext` for the view state it touches (navigation, selection, path bar, and so on), plus `cargo build --release`.
+   2. **Integration tests:** Haven view tests using haven-ui `test-support` / `TestAppContext` for the view state it touches (navigation, selection, path bar, and so on), plus `cargo build --release`.
    3. **Visual validation:**
       - Run `scripts/visual-check.sh`. It must exit 0. Other running Havens don't need to be quit. It captures `target/visual/{start,list,grid,columns}.png` composited over the real desktop, plus one capture per scenario file and a `.window.png` of each window alone. It fails if the sidebar is too bright for its text. If another app covers Haven during a capture, the composite is skipped rather than recording someone else's screen. Look at every capture, and never publish one that shows other apps.
       - Then drive the app by hand (keyboard input needs Haven to be the key window, so a screen-control agent needs full-screen control) through the feature and this regression checklist:

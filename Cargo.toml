@@ -11,7 +11,7 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+haven-ui = { path = "vendor/gpui", default-features = false, features = ["font-kit", "runtime_shaders"] }
 ignore = "0.4"
 jwalk = "0.8"
 libc = "0.2"
@@ -29,15 +29,28 @@ haven-core = { path = "crates/haven-core" }
 haven-highlight = { path = "crates/haven-highlight" }
 haven-macos = { path = "crates/haven-macos" }
 
-# Haven patches gpui's macOS glyph rasterizer (font smoothing); see
-# vendor/gpui/HAVEN_PATCHES.md.
-[patch.crates-io]
-gpui = { path = "vendor/gpui" }
-
 [profile.release]
 lto = "thin"
-codegen-units = 4
-debug = "line-tables-only"
+codegen-units = 1
+strip = "symbols"
+opt-level = "s"
+
+[profile.release.package.haven]
+opt-level = 3
+
+[profile.release.package.haven-core]
+opt-level = 3
+
+# Keep syntax highlighting throughput close to the original speed profile.
+# The large generated grammar tables still build with opt-level "s".
+[profile.release.package.haven-highlight]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.tree-sitter-highlight]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -1,12 +1,12 @@
 //! Preview pane: tree-sitter highlighted text, images, folder and file info.
 
-use gpui::{
+use haven_core::kind::kind_label;
+use haven_core::{Entry, fmt, tildify};
+use haven_ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img,
     prelude::FluentBuilder, px, uniform_list,
 };
-use haven_core::kind::kind_label;
-use haven_core::{Entry, fmt, tildify};
 
 use super::entry_icon_el;
 use crate::store::Store;
@@ -110,7 +110,7 @@ pub fn render(tab: &mut Tab, _window: &mut Window, cx: &mut Context<Tab>) -> Any
                         .items_center()
                         .justify_center()
                         .child(if haven_core::kind::is_image_ext(&entry.ext) {
-                            img(entry.path.clone())
+                            img(crate::icons::file_image(&entry))
                                 .size_full()
                                 .object_fit(ObjectFit::Contain)
                                 .rounded(px(6.))

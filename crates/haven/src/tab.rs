@@ -6,15 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{
-    Context, EventEmitter, FocusHandle, Font, Hsla, Modifiers, Pixels, Point, ScrollStrategy,
-    SharedString, Task, TextRun, UniformListScrollHandle, Window, font,
-};
 use haven_core::dirsize::{self, Control};
 use haven_core::kind::{is_image_ext, is_native_image_ext};
 use haven_core::sort::{self, SortKey, SortSpec};
 use haven_core::state::{FolderPrefs, ViewMode};
 use haven_core::{Entry, list_dir, tags};
+use haven_ui::hemlock::{self, Navigation};
+use haven_ui::{
+    Context, EventEmitter, FocusHandle, Font, Hsla, Modifiers, Pixels, Point, ScrollStrategy,
+    SharedString, Task, TextRun, UniformListScrollHandle, Window, font,
+};
 
 use crate::store::Store;
 use crate::theme::{MONO_FONT, theme};
@@ -51,10 +52,102 @@ impl Location {
     }
 }
 
-/// Files being dragged inside Haven.
-#[derive(Clone, Debug)]
+/// A row only retains its own path. Freeze the selection when a drag
+/// actually starts, so selecting a large folder doesn't clone the entire
+/// selection for every visible row on every frame.
+#[derive(Clone)]
 pub struct DraggedFiles {
-    pub paths: Vec<PathBuf>,
+    tab: haven_ui::WeakEntity<Tab>,
+    index: usize,
+    origin: PathBuf,
+    paths: std::cell::OnceCell<Vec<PathBuf>>,
+}
+
+impl DraggedFiles {
+    pub fn new(tab: &Tab, index: usize, cx: &Context<Tab>) -> Self {
+        Self {
+            tab: cx.weak_entity(),
+            index,
+            origin: tab.entries[index].path.clone(),
+            paths: Default::default(),
+        }
+    }
+
+    pub fn paths(&self, cx: &haven_ui::App) -> &[PathBuf] {
+        self.paths.get_or_init(|| {
+            if let Some(tab) = self.tab.upgrade() {
+                let tab = tab.read(cx);
+                if tab.selection.contains(&self.index)
+                    && tab
+                        .entries
+                        .get(self.index)
+                        .is_some_and(|entry| entry.path == self.origin)
+                {
+                    return tab.selected_paths();
+                }
+            }
+            vec![self.origin.clone()]
+        })
+    }
+}
+
+/// A directory owns one sorted snapshot. The unfiltered view has no
+/// index allocation. A filter keeps only indices into the original rows.
+#[derive(Default)]
+pub struct Entries {
+    all: Vec<Entry>,
+    matching: Option<Vec<usize>>,
+}
+
+impl Entries {
+    pub fn len(&self) -> usize {
+        self.matching.as_ref().map_or(self.all.len(), Vec::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, i: usize) -> Option<&Entry> {
+        match &self.matching {
+            Some(rows) => self.all.get(*rows.get(i)?),
+            None => self.all.get(i),
+        }
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Entry> + DoubleEndedIterator {
+        (0..self.len()).map(|i| &self[i])
+    }
+
+    fn filter(&mut self, query: &str) {
+        if query.is_empty() {
+            self.matching = None;
+            return;
+        }
+        let needle = query.to_lowercase();
+        let rows = self.matching.get_or_insert_with(Vec::new);
+        rows.clear();
+        rows.extend(self.all.iter().enumerate().filter_map(|(i, entry)| {
+            let hit = if entry.name.is_ascii() && needle.is_ascii() {
+                entry
+                    .name
+                    .as_bytes()
+                    .windows(needle.len())
+                    .any(|part| part.eq_ignore_ascii_case(needle.as_bytes()))
+            } else {
+                entry.name.to_lowercase().contains(&needle)
+            };
+            hit.then_some(i)
+        }));
+    }
+}
+
+impl std::ops::Index<usize> for Entries {
+    type Output = Entry;
+    fn index(&self, i: usize) -> &Self::Output {
+        self.get(i)
+            .expect("row index outside the displayed directory")
+    }
 }
 
 pub enum TabEvent {
@@ -100,8 +193,7 @@ pub struct Tab {
     pub location: Location,
     back: Vec<Location>,
     forward: Vec<Location>,
-    pub all_entries: Vec<Entry>,
-    pub entries: Vec<Entry>,
+    pub entries: Entries,
     pub filter: String,
     pub selection: BTreeSet<usize>,
     pub cursor: Option<usize>,
@@ -128,8 +220,9 @@ pub struct Tab {
     pub preview: Preview,
     preview_task: Option<PreviewJob>,
     pub column_root: Option<PathBuf>,
-    pub column_cache: HashMap<PathBuf, Arc<Vec<Entry>>>,
-    column_loading: HashSet<PathBuf>,
+    column_cache: HashMap<PathBuf, Arc<Vec<Entry>>>,
+    column_loading: HashMap<PathBuf, u64>,
+    next_listing: u64,
     /// Columns whose folder couldn't be listed (e.g. permission denied).
     pub column_errors: HashMap<PathBuf, String>,
     pub free_space: Option<u64>,
@@ -137,7 +230,7 @@ pub struct Tab {
     pub sizing: bool,
     pub grid_cols: usize,
     /// Width of the list view's body, measured each frame; decides which
-    /// optional columns fit (see `views::list::Columns`).
+    /// optional columns fit (see `hemlock_views::ListLayout`).
     pub list_width: f32,
 }
 
@@ -149,8 +242,7 @@ impl Tab {
             location: Location::Start,
             back: Vec::new(),
             forward: Vec::new(),
-            all_entries: Vec::new(),
-            entries: Vec::new(),
+            entries: Entries::default(),
             filter: String::new(),
             selection: BTreeSet::new(),
             cursor: None,
@@ -174,7 +266,8 @@ impl Tab {
             preview_task: None,
             column_root: None,
             column_cache: HashMap::new(),
-            column_loading: HashSet::new(),
+            column_loading: HashMap::new(),
+            next_listing: 0,
             column_errors: HashMap::new(),
             free_space: None,
             size_control: None,
@@ -206,8 +299,9 @@ impl Tab {
     }
 
     pub fn selected_paths(&self) -> Vec<PathBuf> {
-        self.selected_entries()
-            .into_iter()
+        self.selection
+            .iter()
+            .filter_map(|&i| self.entries.get(i))
             .map(|e| e.path.clone())
             .collect()
     }
@@ -266,8 +360,25 @@ impl Tab {
                 self.column_root = Some(dir.clone());
             }
         }
-        self.all_entries.clear();
-        self.entries.clear();
+        // A prior directory can become a visible ancestor. Transfer its
+        // snapshot instead of retaining another complete copy in every tab.
+        let previous = std::mem::take(&mut self.entries);
+        if let Some(dest) = self.location.dir().map(Path::to_path_buf) {
+            self.retain_columns(|path| dest.starts_with(path));
+            self.column_loading.remove(&dest);
+            self.column_errors.remove(&dest);
+            if let Some(parent) = old.as_ref()
+                && &dest != parent
+                && dest.starts_with(parent)
+                && !self.loading
+                && !previous.all.is_empty()
+            {
+                self.column_cache
+                    .insert(parent.clone(), Arc::new(previous.all));
+            }
+        } else {
+            self.retain_columns(|_| false);
+        }
         self.reload(cx);
         let new = self.dir().map(Path::to_path_buf);
         cx.emit(TabEvent::Navigated { old, new });
@@ -349,6 +460,12 @@ impl Tab {
                     return;
                 }
                 tab.loading = false;
+                if let Some(dir) = tab.location.dir() {
+                    tab.column_cache.remove(dir);
+                }
+                if tab.pending_select.is_empty() {
+                    tab.pending_select = tab.selected_paths();
+                }
                 match result {
                     Ok((entries, free)) => {
                         // Teach the store about tags seen on disk.
@@ -365,25 +482,25 @@ impl Tab {
                         }
                         // Carry over computed folder sizes.
                         let sizes: HashMap<PathBuf, u64> = tab
-                            .all_entries
+                            .entries
+                            .all
                             .iter()
                             .filter_map(|e| e.dir_size.map(|s| (e.path.clone(), s)))
                             .collect();
-                        tab.all_entries = entries;
-                        for e in &mut tab.all_entries {
+                        tab.entries = Entries {
+                            all: entries,
+                            matching: None,
+                        };
+                        for e in &mut tab.entries.all {
                             if let Some(s) = sizes.get(&e.path) {
                                 e.dir_size = Some(*s);
                             }
                         }
                         tab.free_space = free;
                         tab.error = None;
-                        if let Some(dir) = tab.dir() {
-                            tab.column_cache
-                                .insert(dir.to_path_buf(), Arc::new(tab.all_entries.clone()));
-                        }
                     }
                     Err(e) => {
-                        tab.all_entries.clear();
+                        tab.entries = Entries::default();
                         tab.error = Some(e);
                     }
                 }
@@ -397,12 +514,12 @@ impl Tab {
 
     /// Second pass for large folders: tags are read after the first paint.
     fn load_tags_pass(&mut self, generation: u64, cx: &mut Context<Self>) {
-        if !haven_core::listing::needs_tag_pass(self.all_entries.len())
+        if !haven_core::listing::needs_tag_pass(self.entries.all.len())
             || !matches!(self.location, Location::Dir(_))
         {
             return;
         }
-        let paths: Vec<PathBuf> = self.all_entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<PathBuf> = self.entries.all.iter().map(|e| e.path.clone()).collect();
         let task = cx
             .background_executor()
             .spawn(async move { haven_core::listing::read_tags_bulk(&paths) });
@@ -421,7 +538,7 @@ impl Tab {
                         s.learn_tag(t);
                     }
                 });
-                for e in tab.all_entries.iter_mut().chain(tab.entries.iter_mut()) {
+                for e in &mut tab.entries.all {
                     if let Some(t) = map.get(&e.path) {
                         e.tags = t.clone();
                     }
@@ -471,16 +588,7 @@ impl Tab {
         } else {
             std::mem::take(&mut self.pending_select)
         };
-        let needle = self.filter.to_lowercase();
-        self.entries = if needle.is_empty() {
-            self.all_entries.clone()
-        } else {
-            self.all_entries
-                .iter()
-                .filter(|e| e.name.to_lowercase().contains(&needle))
-                .cloned()
-                .collect()
-        };
+        self.entries.filter(&self.filter);
         self.selection.clear();
         self.cursor = None;
         self.anchor = None;
@@ -521,7 +629,11 @@ impl Tab {
     }
 
     fn resort(&mut self, cx: &mut Context<Self>) {
-        sort::sort_entries(&mut self.all_entries, &self.sort);
+        // Save path identity before mutating the backing row order.
+        if self.pending_select.is_empty() {
+            self.pending_select = self.selected_paths();
+        }
+        sort::sort_entries(&mut self.entries.all, &self.sort);
         self.apply_filter_keep_selection(cx);
         self.apply_pending_select(cx);
         cx.notify();
@@ -555,7 +667,8 @@ impl Tab {
 
     pub fn calculate_sizes(&mut self, cx: &mut Context<Self>) {
         let dirs: Vec<PathBuf> = self
-            .all_entries
+            .entries
+            .all
             .iter()
             .filter(|e| e.is_dir && e.dir_size.is_none())
             .map(|e| e.path.clone())
@@ -597,7 +710,7 @@ impl Tab {
                 let alive = this
                     .update(cx, |tab, cx| {
                         let map: HashMap<_, _> = batch.into_iter().collect();
-                        for e in tab.all_entries.iter_mut().chain(tab.entries.iter_mut()) {
+                        for e in &mut tab.entries.all {
                             if let Some(s) = map.get(&e.path) {
                                 e.dir_size = Some(*s);
                             }
@@ -636,13 +749,11 @@ impl Tab {
     }
 
     fn extend_to(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let anchor = self.anchor.unwrap_or(ix);
-        let (a, b) = if anchor <= ix {
-            (anchor, ix)
-        } else {
-            (ix, anchor)
-        };
-        self.selection = (a..=b).collect();
+        let range = hemlock::selection_range(self.entries.len(), self.anchor, ix);
+        if range.is_empty() {
+            return;
+        }
+        self.selection = range.collect();
         self.cursor = Some(ix);
         self.scroll_to_cursor();
         self.update_preview(cx);
@@ -674,26 +785,19 @@ impl Tab {
         cx.notify();
     }
 
-    pub fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
-        let len = self.entries.len();
-        if len == 0 {
+    fn select_target(&mut self, action: Navigation, extend: bool, cx: &mut Context<Self>) {
+        let Some(next) = hemlock::navigate(self.entries.len(), self.cursor, action) else {
             return;
-        }
-        let next = match self.cursor {
-            None => {
-                if delta >= 0 {
-                    0
-                } else {
-                    len - 1
-                }
-            }
-            Some(c) => (c as isize + delta).clamp(0, len as isize - 1) as usize,
         };
         if extend {
             self.extend_to(next, cx)
         } else {
             self.select_only(next, cx)
         }
+    }
+
+    pub fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        self.select_target(Navigation::Items(delta), extend, cx);
     }
 
     /// Rows per Page Up/Down: 20 list rows, or a few grid rows.
@@ -706,31 +810,27 @@ impl Tab {
     /// first row stays put, and moving down into a shorter last row lands
     /// on its last item (Finder's behaviour).
     pub fn move_rows(&mut self, rows: isize, extend: bool, cx: &mut Context<Self>) {
-        if self.view != ViewMode::Grid {
-            return self.move_cursor(rows, extend, cx);
-        }
-        let len = self.entries.len() as isize;
-        let cols = self.grid_cols.max(1) as isize;
-        let Some(c) = self.cursor.map(|c| c as isize) else {
-            return self.move_cursor(rows, extend, cx);
+        let action = if self.view == ViewMode::Grid {
+            Navigation::Rows {
+                delta: rows,
+                columns: self.grid_cols,
+            }
+        } else {
+            Navigation::Items(rows)
         };
-        if len == 0 {
-            return;
-        }
-        let last_row = (len - 1) / cols;
-        let target_row = (c / cols + rows).clamp(0, last_row);
-        if target_row == c / cols {
-            return; // already on the first/last row
-        }
-        let target = (target_row * cols + c % cols).min(len - 1);
-        self.move_cursor(target - c, extend, cx);
+        self.select_target(action, extend, cx);
     }
 
     pub fn move_to_edge(&mut self, end: bool, cx: &mut Context<Self>) {
-        if self.entries.is_empty() {
-            return;
-        }
-        self.select_only(if end { self.entries.len() - 1 } else { 0 }, cx);
+        self.select_target(
+            if end {
+                Navigation::Last
+            } else {
+                Navigation::First
+            },
+            false,
+            cx,
+        );
     }
 
     pub fn scroll_to_cursor(&self) {
@@ -840,12 +940,17 @@ impl Tab {
         }
         self.type_at = Instant::now();
         self.type_buffer.push_str(&ch.to_lowercase());
-        let needle = self.type_buffer.clone();
-        if let Some(ix) = self
-            .entries
-            .iter()
-            .position(|e| e.name.to_lowercase().starts_with(&needle))
-        {
+        let needle = self.type_buffer.as_str();
+        let found = self.entries.iter().position(|e| {
+            if needle.is_ascii() && e.name.is_ascii() {
+                e.name
+                    .get(..needle.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(needle))
+            } else {
+                e.name.to_lowercase().starts_with(needle)
+            }
+        });
+        if let Some(ix) = found {
             self.select_only(ix, cx);
         }
         true
@@ -854,7 +959,7 @@ impl Tab {
     // ---------------------------------------------------------------- opening
 
     pub fn open_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let selected: Vec<Entry> = self.selected_entries().into_iter().cloned().collect();
+        let selected = self.selected_entries();
         if selected.is_empty() {
             return;
         }
@@ -918,6 +1023,15 @@ impl Tab {
         chain
     }
 
+    // Invalidate matching errors and asynchronous requests along with the
+    // cached snapshots. An older request for the same path cannot win a race
+    // with a new request after navigation or a change to Show Hidden.
+    pub fn retain_columns(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.column_cache.retain(|p, _| keep(p));
+        self.column_loading.retain(|p, _| keep(p));
+        self.column_errors.retain(|p, _| keep(p));
+    }
+
     pub fn column_listing(
         &mut self,
         dir: &Path,
@@ -926,8 +1040,19 @@ impl Tab {
         if let Some(hit) = self.column_cache.get(dir) {
             return Some(hit.clone());
         }
-        if self.column_loading.insert(dir.to_path_buf()) {
+        if !self.column_loading.contains_key(dir) {
+            if let Some(here) = self.dir()
+                && !here.starts_with(dir)
+            {
+                // A tab only shows one peek, even when moving rapidly through
+                // folders. Keep the ancestor chain and discard the old peek.
+                let here = here.to_path_buf();
+                self.retain_columns(|p| here.starts_with(p));
+            }
             let dir = dir.to_path_buf();
+            self.next_listing = self.next_listing.wrapping_add(1);
+            let ticket = self.next_listing;
+            self.column_loading.insert(dir.clone(), ticket);
             let show_hidden = Store::get(cx).show_hidden;
             let sort = self.sort.clone();
             let task = cx.background_executor().spawn({
@@ -942,6 +1067,9 @@ impl Tab {
             cx.spawn(async move |this, cx| {
                 let listed = task.await;
                 let _ = this.update(cx, |tab, cx| {
+                    if tab.column_loading.get(&dir) != Some(&ticket) {
+                        return;
+                    }
                     tab.column_loading.remove(&dir);
                     // An unreadable folder must say so, not look empty.
                     let entries = match listed {
@@ -976,12 +1104,10 @@ impl Tab {
             self.navigate(Location::Dir(entry.path.clone()), true, cx);
             // The peek listing was sorted with the parent's sort; the folder
             // now uses its own, so pick its first item under that order.
-            if let Some(cached) = self.column_cache.get(&entry.path) {
-                let mut entries = cached.as_ref().clone();
-                sort::sort_entries(&mut entries, &self.sort);
-                if let Some(first) = entries.first() {
-                    self.pending_select = vec![first.path.clone()];
-                }
+            if let Some(cached) = self.column_cache.get(&entry.path)
+                && let Some(first) = cached.iter().min_by(|a, b| sort::compare(a, b, &self.sort))
+            {
+                self.pending_select = vec![first.path.clone()];
             }
         }
     }
@@ -998,7 +1124,7 @@ impl Tab {
         if !visible {
             return;
         }
-        let selected: Vec<Entry> = self.selected_entries().into_iter().cloned().collect();
+        let selected = self.selected_entries();
         if selected.len() > 1 {
             let size = selected.iter().filter_map(|e| e.effective_size()).sum();
             self.preview = Preview::Multi {
@@ -1008,7 +1134,7 @@ impl Tab {
             self.preview_task = None;
             return;
         }
-        let Some(entry) = selected.into_iter().next() else {
+        let Some(entry) = selected.into_iter().next().cloned() else {
             self.preview = Preview::None;
             self.preview_task = None;
             return;
@@ -1250,7 +1376,7 @@ fn build_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, Entity, TestAppContext};
+    use haven_ui::{AppContext as _, Entity, TestAppContext};
 
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1273,7 +1399,36 @@ mod tests {
         root
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
+    async fn projection_and_drag_share_a_single_directory_snapshot(cx: &mut TestAppContext) {
+        init(cx);
+        let root = fixture();
+        let entity = cx.new(|cx| Tab::new(Location::Dir(root.clone()), cx));
+        cx.run_until_parked();
+        let payload = entity.update(cx, |tab, cx| {
+            assert!(!tab.column_cache.contains_key(&root));
+            let before = tab.entries.all.as_ptr();
+            tab.set_filter("NOte", cx);
+            assert!(std::ptr::eq(&tab.entries[0], &tab.entries.all[3]));
+            tab.set_filter("", cx);
+            assert_eq!(tab.entries.all.as_ptr(), before);
+            assert!(tab.entries.matching.is_none());
+            tab.select_all(cx);
+            let pending = DraggedFiles::new(tab, 0, cx);
+            assert!(pending.paths.get().is_none());
+            pending
+        });
+        cx.update(|cx| assert_eq!(payload.paths(cx).len(), 4));
+        entity.update(cx, |tab, cx| {
+            tab.select_only(1, cx);
+            let selected = tab.selected_paths();
+            tab.click_sort(SortKey::Name, false, cx);
+            assert_eq!(tab.selected_paths(), selected);
+        });
+        cx.update(|cx| assert_eq!(payload.paths(cx).len(), 4));
+    }
+
+    #[haven_ui::test]
     async fn navigation_history_and_parent_selection(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1307,7 +1462,7 @@ mod tests {
         tab.read_with(cx, |t, _| assert_eq!(t.dir(), Some(root.as_path())));
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn selection_filter_and_sort(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1335,7 +1490,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn reload_preserves_selection_and_previews_text(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1363,14 +1518,14 @@ mod tests {
         });
     }
 
-    fn click(tab: &Entity<Tab>, ix: usize, count: usize, cx: &mut gpui::VisualTestContext) {
+    fn click(tab: &Entity<Tab>, ix: usize, count: usize, cx: &mut haven_ui::VisualTestContext) {
         tab.update_in(cx, |t, window, cx| {
-            t.mouse_down_item(ix, gpui::Modifiers::default(), count, window, cx)
+            t.mouse_down_item(ix, haven_ui::Modifiers::default(), count, window, cx)
         });
         cx.run_until_parked();
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn double_click_on_folder_never_opens_what_lands_under_the_pointer(
         cx: &mut TestAppContext,
     ) {
@@ -1394,7 +1549,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn double_click_must_hit_the_item_the_first_click_selected(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1412,7 +1567,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn preview_refreshes_when_the_file_changes_in_place(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1438,7 +1593,7 @@ mod tests {
         assert_eq!(preview_first_line(&tab, cx), "# changed on disk");
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn quick_shift_click_on_another_row_still_extends(cx: &mut TestAppContext) {
         init(cx);
         let root = fixture();
@@ -1447,7 +1602,7 @@ mod tests {
         click(&tab, 0, 1, cx);
         // macOS can report count 2 for a fast second click elsewhere.
         tab.update_in(cx, |t, window, cx| {
-            let shift = gpui::Modifiers {
+            let shift = haven_ui::Modifiers {
                 shift: true,
                 ..Default::default()
             };
@@ -1459,7 +1614,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn grid_arrow_keys_move_by_rows(cx: &mut TestAppContext) {
         init(cx);
         let dir = std::fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
@@ -1486,7 +1641,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn preview_caps_lines_and_says_so(cx: &mut TestAppContext) {
         init(cx);
         let dir = std::fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
@@ -1510,7 +1665,38 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
+    async fn stale_peeks_cannot_refill_a_tab_after_invalidation(cx: &mut TestAppContext) {
+        init(cx);
+        let root = fixture();
+        let a = root.join("alpha");
+        let b = root.join("beta");
+        let entity = cx.new(|cx| Tab::new(Location::Dir(root.clone()), cx));
+        cx.run_until_parked();
+        entity.update(cx, |tab, cx| {
+            tab.column_listing(&a, cx);
+            tab.column_listing(&b, cx);
+        });
+        cx.run_until_parked();
+        entity.update(cx, |tab, cx| {
+            assert!(!tab.column_cache.contains_key(&a));
+            assert!(tab.column_cache.contains_key(&b));
+            tab.column_listing(&a, cx);
+            tab.retain_columns(|_| false);
+            tab.column_listing(&a, cx);
+            tab.navigate(Location::Dir(a.clone()), true, cx);
+        });
+        cx.run_until_parked();
+        entity.read_with(cx, |tab, _| {
+            assert!(tab.column_cache.contains_key(&root));
+            assert!(!tab.column_cache.contains_key(&a));
+            assert!(!tab.column_cache.contains_key(&b));
+            assert!(tab.column_loading.is_empty());
+            assert_eq!(tab.entries.len(), 1);
+        });
+    }
+
+    #[haven_ui::test]
     async fn unreadable_column_reports_an_error(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt;
         init(cx);
@@ -1542,8 +1728,8 @@ mod tests {
             let spans = haven_highlight::highlight(haven_highlight::Lang::Json, &text, None)
                 .expect("json highlights");
             let lines: Vec<SharedString> = text.split('\n').map(cap_line).collect();
-            let runs = build_runs(&lines, &spans, &font(MONO_FONT), gpui::black(), |_| {
-                gpui::white()
+            let runs = build_runs(&lines, &spans, &font(MONO_FONT), haven_ui::black(), |_| {
+                haven_ui::white()
             });
             for (line, line_runs) in lines.iter().zip(&runs) {
                 let mut pos = 0;
@@ -1559,7 +1745,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[haven_ui::test]
     async fn exactly_max_lines_with_trailing_newline_is_not_truncated(cx: &mut TestAppContext) {
         init(cx);
         let dir = std::fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();

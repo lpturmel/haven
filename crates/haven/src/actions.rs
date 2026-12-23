@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{Action, App, KeyBinding, actions};
+use haven_ui::{Action, App, KeyBinding, actions};
 
 actions!(
     haven,

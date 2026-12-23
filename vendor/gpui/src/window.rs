@@ -672,7 +672,7 @@ pub(crate) struct Frame {
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
-    pub(crate) hitboxes: Vec<Hitbox>,
+    pub(crate) hitboxes: Vec<hemlock::Target>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -750,6 +750,10 @@ impl Frame {
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
+        // Test selectors describe this frame. A recycled frame can contain
+        // row IDs from an entirely different virtual viewport.
+        #[cfg(any(test, feature = "test-support"))]
+        self.debug_bounds.clear();
         self.focus = None;
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -773,27 +777,18 @@ impl Frame {
     }
 
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
-        let mut set_hover_hitbox_count = false;
-        let mut hit_test = HitTest::default();
-        for hitbox in self.hitboxes.iter().rev() {
-            let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
-                hit_test.ids.push(hitbox.id);
-                if !set_hover_hitbox_count
-                    && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
-                {
-                    hit_test.hover_hitbox_count = hit_test.ids.len();
-                    set_hover_hitbox_count = true;
-                }
-                if hitbox.behavior == HitboxBehavior::BlockMouse {
-                    break;
-                }
-            }
+        // HEMLOCK: the prepaint pass already intersected each target with
+        // its mask. A scrolling overlay can expose a longer wheel chain.
+        let mut ids = SmallVec::<[u64; 8]>::from_elem(0, 8);
+        let (hover, count) = hemlock::pick(&self.hitboxes, position.x.0, position.y.0, &mut ids);
+        if count > ids.len() {
+            ids.resize(count, 0);
+            hemlock::pick(&self.hitboxes, position.x.0, position.y.0, &mut ids);
         }
-        if !set_hover_hitbox_count {
-            hit_test.hover_hitbox_count = hit_test.ids.len();
+        HitTest {
+            ids: ids[..count].iter().copied().map(HitboxId).collect(),
+            hover_hitbox_count: hover,
         }
-        hit_test
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -3204,9 +3199,11 @@ impl Window {
                 frame_index,
             };
 
-            self.sprite_atlas.remove(&params.clone().into());
+            self.sprite_atlas.remove(&params.into());
         }
-
+        // A lease can expire just after presentation. Submit one more frame
+        // to let Metal fence and reclaim these tiles, even when input is idle.
+        self.needs_present.set(true);
         Ok(())
     }
 
@@ -3316,7 +3313,22 @@ impl Window {
             content_mask,
             behavior,
         };
-        self.next_frame.hitboxes.push(hitbox.clone());
+        // HEMLOCK: compact pre-clipped targets are replayed across frames.
+        let clipped = bounds.intersect(&hitbox.content_mask.bounds);
+        self.next_frame.hitboxes.push(hemlock::Target {
+            id: id.0,
+            bounds: hemlock::Rect {
+                left: clipped.origin.x.0,
+                top: clipped.origin.y.0,
+                right: clipped.right().0,
+                bottom: clipped.bottom().0,
+            },
+            block: match behavior {
+                HitboxBehavior::Normal => 0,
+                HitboxBehavior::BlockMouse => 1,
+                HitboxBehavior::BlockMouseExceptScroll => 2,
+            },
+        });
         hitbox
     }
 
@@ -4542,9 +4554,14 @@ impl Window {
                     .next_frame
                     .hitboxes
                     .iter()
-                    .find(|hitbox| hitbox.id == hitbox_id)
+                    .find(|hitbox| hitbox.id == hitbox_id.0)
             {
-                self.paint_quad(crate::fill(hitbox.bounds, crate::rgba(0x61afef4d)));
+                let r = hitbox.bounds;
+                let b = Bounds::new(
+                    point(px(r.left), px(r.top)),
+                    size(px(r.right - r.left), px(r.bottom - r.top)),
+                );
+                self.paint_quad(crate::fill(b, crate::rgba(0x61afef4d)));
             }
         }
     }
