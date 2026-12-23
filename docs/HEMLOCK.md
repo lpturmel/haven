@@ -1,17 +1,21 @@
 # Haven on Metal
 
-Both the workspace and Settings use [Hemlock Ink](https://github.com/lpturmel/hemlock/tree/949b738d8d8b601ec718b77821ab484907f5d516/ink) and the [native Metal backend](https://github.com/lpturmel/hemlock/tree/949b738d8d8b601ec718b77821ab484907f5d516/native). The [previous release](BLOOD.md) used a CPU framebuffer and a final Metal copy. Haven now submits drawing commands and cached assets directly to a compute kernel that writes the drawable. There is no CPU window framebuffer or final blit on this path.
+Both the workspace and Settings use [Hemlock Ink](https://github.com/lpturmel/hemlock/tree/7eccfa0981971dbc68cb2d729cef28a895800355/ink) and the [native Metal backend](https://github.com/lpturmel/hemlock/tree/7eccfa0981971dbc68cb2d729cef28a895800355/native). The [previous release](BLOOD.md) used a CPU framebuffer and a final Metal copy. Haven now submits drawing commands and cached assets directly to a compute kernel that writes the drawable. There is no CPU window framebuffer or final blit on this path.
 
 ## How a frame runs
 
 - [Startup](../app/main.blood) prepares the Metal pipeline on a worker while the main thread starts AppKit and installs menus. Only a pipeline for the same device and shader is reused. Settings shares this pipeline with the workspace.
 - Blood computes layout, hit targets and virtual rows. The image worker decodes assets. CoreText shapes labels and provides glyph coverage on cache misses. CoreGraphics supplies reusable coverage for native rounded paths. Each window owns a shared command mapping and an atlas of reusable resources.
-- Hemlock records clipped commands and bins them by tile. The GPU evaluates panel coverage, samples text, masks and images, blends layers in order and writes the final BGRA pixels once. The CPU submits asynchronously and waits for completion before reusing a mapping. Atlas overflow discards the incomplete recording and retries. The initial mapping is 2 MiB and the per-window growth limit is 256 MiB.
+- Hemlock records clipped commands and bins them by tile. The GPU evaluates panel coverage, samples text, masks and images, blends layers in order and writes the final BGRA pixels once. The CPU submits asynchronously and waits for completion before reusing a mapping. Atlas overflow discards the incomplete recording and retries. The initial mapping is 1 MiB and the per-window growth limit is 256 MiB.
 - The independent CPU drawing path remains available for reference tests. Swift and Python utilities run outside the application for validation. Haven and Hemlock require no Rust or external window toolkit.
 
-## Release measurements
+## Startup and memory
 
-Tested on an Apple M1 Max running macOS 27.0 with Blood 0.0.19. The comparison starts from [Haven b1066f8](https://github.com/lpturmel/haven/commit/b1066f8589d615b6ed2eedaa91eab09550114cf0), which already used Blood for the application and a software renderer. This release uses [Hemlock 949b738](https://github.com/lpturmel/hemlock/commit/949b738d8d8b601ec718b77821ab484907f5d516).
+The [startup comparison](STARTUP.md) measures two Metal builds of Haven. It covers memory, process CPU, window launch time and size, with full-window pixel checks at 1× and 2×.
+
+## Original Metal release measurements
+
+Tested on an Apple M1 Max running macOS 27.0 with Blood 0.0.19. The comparison starts from [Haven b1066f8](https://github.com/lpturmel/haven/commit/b1066f8589d615b6ed2eedaa91eab09550114cf0), which already used Blood for the application and a software renderer. The first Metal release used [Hemlock 949b738](https://github.com/lpturmel/hemlock/commit/949b738d8d8b601ec718b77821ab484907f5d516).
 
 ### Visual parity
 
@@ -64,7 +68,7 @@ scripts/blood.sh run --release haven_file_perf.main
 
 [The frame comparison](../app/metal_tests.blood) runs with an isolated fixture and a real Metal device. It alternates the CPU and Metal renderer on identical view states. Both backends share the same decoded images. Each scene compares five warmup pairs and 31 timed pairs. Wall time includes command recording, GPU submission, waiting for completion and device timestamp queries. GPU execution time is also reported separately. Readback, pixel comparison, window presentation, preparation of the test data and pipeline compilation are outside frame timings.
 
-For a whole-window and process comparison, use the previous signed build from [b1066f8](https://github.com/lpturmel/haven/commit/b1066f8589d615b6ed2eedaa91eab09550114cf0). Keep the two bundles on the same volume. Each run needs a fresh output directory.
+To reproduce the original comparison, build [Haven e528283](https://github.com/lpturmel/haven/commit/e52828351ffec379f5e0e1516fbd423d29ed379e) as the candidate. Use the signed baseline from [b1066f8](https://github.com/lpturmel/haven/commit/b1066f8589d615b6ed2eedaa91eab09550114cf0). Keep the two bundles on the same volume. Each run needs a fresh output directory.
 
 ```bash
 swiftc -O scripts/hemlock-compare.swift -o target/compare
