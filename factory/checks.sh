@@ -4,4 +4,4 @@ set -euo pipefail
 scripts/blood.sh check
 scripts/blood.sh lint
 scripts/blood.sh test
-scripts/blood.sh build haven.main --release --opt s -o target/haven-release
+scripts/blood.sh build haven.main --release --opt z --lto full -o target/haven-release

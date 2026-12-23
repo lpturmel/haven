@@ -1,0 +1,6 @@
+{
+  "description": "With font smoothing off and the window ending partway through a Metal tile, the final row and right border remain complete. Text, file icons, the top bar and status line stay sharp and clipped inside the content card.",
+  "view": "List",
+  "size": "957x611",
+  "env": {"HAVEN_FONT_SMOOTHING": "0"}
+}

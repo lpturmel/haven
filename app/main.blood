@@ -91,27 +91,51 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
     s.dirty = true
 }
 
-fn render_window(mut s:Workspace,mut v:Surface,mut win:hemlock.native.Window,icons:hemlock.ink.Cache,settings:bool) needs { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
-    if win.pixels == 0 { return }
-    let c = hemlock.ink.begin(win.pixels,win.pixel_width,win.pixel_height,win.stride,win.scale)
-    c.smoothing = s.prefs.font_smoothing
-    c.percent_alpha = true
-    c.clear()
-    v.begin(win.width.to_f32(),win.height.to_f32())
-    if settings { settings_page(s,mut v,c) }
-    else { paint(mut s,mut v,c,icons) }
-    c.end()
-    hemlock.native.present(mut win)
+// A window owns its Metal pipeline, command mapping and cached atlas.
+// Opening Settings reuses the app pipeline and allocates its own mapping.
+fn open_surface(app:hemlock.native.App, options:hemlock.native.Options) -> hemlock.native.Window
+    needs { hemlock.native.Mac, hemlock.ink.Graphics } {
+    let win = hemlock.native.open_gpu(app,options,hemlock.ink.shader())
+    if win.gpu_ready() { hemlock.ink.reset_gpu(win.gpu_buffer(),win.gpu_capacity()) }
+    move win
 }
 
-fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
-    let capture = (std.os.env("HAVEN_CAPTURE") ?? "")=="1"
-    jobs.submit(.LoadState)
-    jobs.submit(.Volumes)
-    let app = hemlock.native.start(capture)
-    menus(app)
+fn render_window(mut s:Workspace,mut v:Surface,mut win:hemlock.native.Window,icons:hemlock.ink.Cache,settings:bool)
+    needs { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
+    if !win.gpu_ready() { return }
+    // A busy atlas can run out of room after scrolling. First discard
+    // stale entries, then grow only if a single frame requires more.
+    let recycled = false
+    loop {
+        let c = hemlock.ink.begin_gpu(win.gpu_buffer(),win.gpu_capacity(),win.pixel_width,win.pixel_height,win.scale)
+        c.smoothing = s.prefs.font_smoothing
+        c.percent_alpha = true
+        c.clear()
+        v.begin(win.width.to_f32(),win.height.to_f32())
+        if settings { settings_page(s,mut v,c) }
+        else { paint(mut s,mut v,c,icons) }
+        c.end()
+        if c.gpu_ok() {
+            let _ = hemlock.native.present_gpu(mut win)
+            return
+        }
+        if recycled && (win.gpu_capacity() >= 268435456 || !win.reserve_gpu(win.gpu_capacity()*2)) {
+            s.message = "Insufficient memory for this window"
+            return
+        }
+        hemlock.ink.reset_gpu(win.gpu_buffer(),win.gpu_capacity())
+        recycled = true
+    }
+}
+
+fn run(mut app:hemlock.native.App,jobs:haven_files.Jobs,icons:hemlock.ink.Cache,capture:bool) needs { std.sys.Env, hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
     let options = config()
-    let window = hemlock.native.open(app,options)
+    let window = open_surface(app,options)
+    if !window.gpu_ready() {
+        hemlock.native.close(mut window)
+        hemlock.native.stop(mut app)
+        return
+    }
     let settings = hemlock.native.Window.empty()
     let view = Surface {}
     let prefs_view = Surface {}
@@ -138,7 +162,12 @@ fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlo
             s.field = .None
         }
         if s.settings && settings.id==0 {
-            settings = hemlock.native.open(app,hemlock.native.Options { title:"Settings", width:560,height:560,min_width:560,min_height:560,display:options.display,sidebar:false,lights_x:14,lights_y:14,resizable:false,minimizable:false })
+            settings = open_surface(app,hemlock.native.Options { title:"Settings", width:560,height:560,min_width:560,min_height:560,display:options.display,sidebar:false,lights_x:14,lights_y:14,resizable:false,minimizable:false })
+            if !settings.gpu_ready() {
+                hemlock.native.close(mut settings)
+                s.message = "Could not create the Settings window"
+                s.settings = false
+            }
             s.dirty = true
         }
         if settings.id!=0 && hemlock.native.refresh(mut settings) { s.dirty = true }
@@ -174,13 +203,22 @@ fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlo
 }
 
 pub fn main() {
-    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.native.Compiler, hemlock.ink.Graphics, std.tasks.PoolTasks } {
         let jobs = haven_files.Jobs.new()
         let icons = hemlock.ink.Cache.new()
         scope {
+            // Metal preparation is independent of AppKit and filesystem setup.
+            let pipeline = fork { hemlock.native.prepare_gpu(hemlock.ink.shader()) }
             let fs = fork { jobs.serve() }
             let images = fork { icons.serve() }
-            run(jobs,icons)
+            jobs.submit(.LoadState)
+            jobs.submit(.Volumes)
+            let capture = (std.os.env("HAVEN_CAPTURE") ?? "")=="1"
+            let app = hemlock.native.start(capture)
+            menus(app)
+            let prepared = std.tasks.Task.join_ok(move pipeline)
+            let _ = hemlock.native.install_gpu(app,move prepared)
+            run(mut app,jobs,icons,capture)
             jobs.stop()
             icons.stop()
             std.tasks.Task.join_ok(move fs)

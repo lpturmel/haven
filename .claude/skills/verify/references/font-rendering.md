@@ -2,7 +2,7 @@
 
 Haven sets `Canvas.smoothing` for each window in `app/main.blood`.
 Hemlock Ink owns CoreText shaping, truncation and coverage in
-`ink/text.blood` and `ink/glyph.blood` at the revision pinned by
+`ink/text.blood`, `ink/glyph.blood` and `ink/gpu_text.blood` at the revision pinned by
 `hemlock.rev`. Check that UI font sizes remain whole points at 1×.
 Fractional positions can be necessary for accurate baselines.
 
@@ -11,6 +11,8 @@ Fractional positions can be necessary for accurate baselines.
 Run `scripts/blood.sh test`. The offscreen Ink tests exercise measurement,
 painting, clipping and truncation. Haven's Settings test checks the flag
 and dirty state. Neither establishes display sharpness or live repainting.
+
+Run `scripts/metal-bench.sh` on Apple silicon for the complete CPU and Metal comparison. The shader samples glyph masks from a reusable atlas. Inspect the 2× cases and the odd-size, unsmoothed `metal-partial-tiles` visual scenario.
 
 ## Compare two releases
 
