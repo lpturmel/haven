@@ -11,14 +11,14 @@ gate passed. Decide whether you'd merge this yourself, or a human should.
 ## Validation is already done
 
 The factory runs the repo's 3-tier validation itself; don't escalate for it.
-- Tier 1 and 2 (unit tests, gpui view tests, build) are the gate's
-  `checks.sh`.
+- The gate runs `factory/checks.sh` for tiers 1 and 2. This checks Blood
+  code, lints, runs unit and offscreen Hemlock tests and builds the release.
 - Tier 3 (visual) is the gate's visual step for jobs on a `visual.surfaces`
   surface in `factory/config.json`: it builds the branch, screenshots it into
   `<folder>/visual-<n>/` (listed in `gate-<n>.md`) and runs the automatic
-  checks, and the `ui-reviewer` looked at every capture. Hand-driving the app
-  is not part of the factory: behaviour a screenshot can't show is covered by
-  the view tests.
+  checks, and the `ui-reviewer` looked at every capture.
+  View tests exercise input and workspace state.
+  The factory does not drive Finder, real volumes or live window focus.
 
 So never escalate because "a person should run the visual check", "no one
 took screenshots" or "the app wasn't driven by hand". If the captures

@@ -1,0 +1,204 @@
+namespace haven_files
+
+@repr(C) @derive(Copy)
+pub struct TextRange { start: u64 = 0, length: u64 }
+
+@derive(Copy, Eq)
+pub enum CaseChange { Keep, Lower, Upper }
+
+pub struct BulkRename {
+    /// Each '#' run represents one padded number. {name} inserts the edited stem.
+    template: str = ""
+    find: str = ""
+    replace: str = ""
+    regex: bool = false
+    prefix: str = ""
+    suffix: str = ""
+    number_from: Option<u32> = .None
+    case: CaseChange = .Keep
+    keep_extension: bool = true
+}
+
+pub struct RenamePreview {
+    names: Vec<str> = []
+    error: str = ""
+}
+
+priv fn sequence(template: str, stem: str, number: u64) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < template.len() {
+        if template.byte(i) == 35 {
+            out.push(template[start..i])
+            let at = i
+            while i < template.len() && template.byte(i) == 35 { i += 1 }
+            std.text.push_u64_pad_start(mut out, number, i - at, std.text.Char(48))
+            start = i
+        } else if template.byte(i) == 123 && i + 6 <= template.len() &&
+            std.text.find_sub_in(template, i, i + 6, "{name}").is_some() {
+            out.push(template[start..i])
+            out.push(stem)
+            i += 6
+            start = i
+        } else { i += 1 }
+        if out.len() >= 1024 { return move out }
+    }
+    out.push(template[start..template.len()])
+    move out
+}
+
+priv fn format_name(name: str, spec: BulkRename, index: u64,
+    regex: std.ffi.Ptr<u8>, replacement: u64) -> str needs { Darwin } {
+    let stop = if spec.keep_extension && !name.starts_with(".") { stem_end(name) } else { name.len() }
+    let stem = name[0..stop].clone()
+    if !spec.find.is_empty() {
+        if !spec.regex {
+            stem = stem.replace(spec.find, spec.replace)
+        } else {
+            // The outer pool holds the compiled pattern. Return temporary
+            // Foundation strings per file, including for very large selections.
+            let pool = Darwin.pool()
+            defer Darwin.pop(pool)
+            let input = Darwin.cf_string(0, stem, UTF8, false)
+            if input == 0 { return "" }
+            defer Darwin.release(input)
+            let range = TextRange { length: Darwin.text_length(input).to_u64() }
+            let output = Darwin.replace_matches(regex, input, 0, range, replacement)
+            if output == 0 { return "" }
+            stem = cf_text(output)
+        }
+    }
+    match spec.case {
+        .Upper => stem = std.text.upper(stem)
+        .Lower => stem = std.text.lower(stem)
+        .Keep => {}
+    }
+    let n = (spec.number_from ?? 1u32).to_u64() + index
+    let numbered = spec.template.is_empty() && spec.number_from.is_some()
+    let center = if spec.template.is_empty() { move stem } else { sequence(spec.template, stem, n) }
+    let tail = if numbered { " $n" } else { "" }
+    "${spec.prefix}$center${spec.suffix}$tail${name[stop..name.len()]}"
+}
+
+/// Check pure, in-memory paths against the current directory snapshot. Paths
+/// being renamed are removed from the occupied set so cycles remain possible.
+/// The worker repeats collision checks against actual filesystem identities.
+pub fn rename_conflicts(paths: [str], names: [str], existing: [str]) -> str {
+    if paths.len() != names.len() { return "Missing new names" }
+    let selected: Set<str> = Set.new()
+    let targets: Set<str> = Set.new()
+    for i in 0..paths.len() {
+        let reason = validate_name(names[i])
+        if !reason.is_empty() { return move reason }
+        if names[i].len() >= 1024 { return "Name is too long" }
+        if !selected.insert(paths[i].clone()) { return "Item selected more than once" }
+        let dest = join(parent(paths[i]), names[i])
+        if !targets.insert(move dest) { return "Two items would be named “${names[i]}”" }
+    }
+    for path in existing {
+        if !selected.contains(path) && targets.contains(path) {
+            return "“${basename(path)}” already exists"
+        }
+    }
+    ""
+}
+
+/// Compute a stable preview without performing disk I/O. Commit the returned
+/// names through Operation.Bulk only when error is empty.
+pub fn rename_preview(paths: [str], spec: BulkRename) -> RenamePreview needs { Darwin } {
+    if spec.template.len() > 1024 || spec.replace.len() > 1024 || spec.find.len() > 4096 {
+        return RenamePreview { error: "Rename expression is too long" }
+    }
+    let pool = Darwin.pool()
+    defer Darwin.pop(pool)
+    let regex = std.ffi.Ptr.null<u8>()
+    let replacement = 0u64
+    if spec.regex && !spec.find.is_empty() {
+        let pattern = Darwin.cf_string(0, spec.find, UTF8, false)
+        if pattern == 0 { return RenamePreview { error: "Invalid regular expression" } }
+        regex = Darwin.compile_pattern(Darwin.pattern_class(), pattern, 0, 0) ?? std.ffi.Ptr.null<u8>()
+        Darwin.release(pattern)
+        if regex.is_null() { return RenamePreview { error: "Invalid regular expression" } }
+        replacement = Darwin.cf_string(0, spec.replace, UTF8, false)
+        if replacement == 0 { return RenamePreview { error: "Invalid replacement" } }
+    }
+    defer { if replacement != 0 { Darwin.release(replacement) } }
+    let names = Vec.with_capacity<str>(paths.len())
+    for i in 0..paths.len() {
+        let original = basename(paths[i])
+        let next = format_name(original, spec, i, regex, replacement)
+        names.push(move next)
+    }
+    let error = rename_conflicts(paths, names, [])
+    RenamePreview { names: move names, error: move error }
+}
+
+test "templates preserve original extensions and pad from the chosen index" {
+    provide { Darwin } {
+        let paths = ["/tmp/a.tar.gz", "/tmp/b.PNG", "/tmp/.env", "/tmp/noext"]
+        let preview = rename_preview(paths, BulkRename { template: "file-###", number_from: .Some(9) })
+        assert preview.error.is_empty()
+        assert preview.names[0] == "file-009.gz" && preview.names[1] == "file-010.PNG"
+        assert preview.names[2] == "file-011" && preview.names[3] == "file-012"
+        let edited = rename_preview(paths, BulkRename {
+            template: "###-{name}-#"
+            case: .Upper
+            prefix: "IMG-"
+            suffix: "-small"
+        })
+        assert edited.error.is_empty()
+        assert edited.names[0] == "IMG-001-A.TAR-1-small.gz"
+        assert edited.names[2] == "IMG-003-.ENV-3-small"
+    }
+}
+
+test "literal replacement and case transforms retain suffixes exactly" {
+    provide { Darwin } {
+        let input = ["/a/FOO.foo.TXT", "/b/.dot.File", "/c/äö.HEIC"]
+        let p = rename_preview(input, BulkRename {
+            find: "."
+            replace: "-"
+            case: .Lower
+            prefix: "Pre_"
+            suffix: "_END"
+            number_from: .Some(0)
+        })
+        assert p.error.is_empty()
+        assert p.names[0] == "Pre_foo-foo_END 0.TXT"
+        assert p.names[1] == "Pre_-dot-file_END 1"
+        let full = rename_preview(input, BulkRename { keep_extension: false, case: .Upper })
+        assert full.names[2] == "ÄÖ.HEIC"
+        let literal = rename_preview(["/a/a+a.txt"], BulkRename { find: "a", replace: r"$1" })
+        assert literal.names[0] == r"$1+$1.txt"
+    }
+}
+
+test "native regular expression replacement covers capture groups and UTF-16 ranges" {
+    provide { Darwin } {
+        let names = ["/a/😀 IMG-009.txt", "/a/IMG-004 IMG-008.png"]
+        let p = rename_preview(names, BulkRename { find: r"IMG-(\d+)", replace: r"n$1", regex: true })
+        assert p.error.is_empty()
+        assert p.names[0] == "😀 n009.txt"
+        assert p.names[1] == "n004 n008.png"
+        let bad = rename_preview(names, BulkRename { find: "[", replace: "x", regex: true })
+        assert !bad.error.is_empty() && bad.names.is_empty()
+    }
+}
+
+test "invalid names and conflicts are visible without changing any files" {
+    provide { Darwin } {
+        let paths = ["/a/one.txt", "/a/two.txt"]
+        let conflict = rename_preview(paths, BulkRename { template: "same" })
+        assert !conflict.error.is_empty()
+        let reserved = rename_preview(["/a/foo"], BulkRename { template: ".." })
+        assert !reserved.error.is_empty()
+        let path = rename_preview(["/a/foo"], BulkRename { template: "../bad" })
+        assert !path.error.is_empty()
+        let existing = ["/a/one.txt", "/a/two.txt", "/a/other.txt"]
+        assert rename_conflicts(paths, ["two.txt", "one.txt"], existing).is_empty()
+        assert !rename_conflicts(paths, ["two.txt", "other.txt"], existing).is_empty()
+        let dirs = rename_preview(["/a/one.txt", "/b/two.txt"], BulkRename { template: "same" })
+        assert dirs.error.is_empty()
+    }
+}

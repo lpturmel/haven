@@ -1,0 +1,220 @@
+namespace haven_files
+
+/// Half-open UTF-8 byte range and the foreground color in RGBA order.
+/// Unstyled text between tokens inherits the preview text color.
+@derive(Copy, Eq)
+pub struct Token {
+    first: u64
+    end: u64
+    color: u32
+}
+
+priv const KEYWORD: u32 = 0xff7ab2ff
+priv const LITERAL: u32 = 0xff8170ff
+priv const COMMENT: u32 = 0x7f8c98ff
+priv const FUNCTION: u32 = 0x67b7a4ff
+priv const TYPE: u32 = 0x5dd8ffff
+priv const NUMBER: u32 = 0xd9c97cff
+priv const OPERATOR: u32 = 0xc8c8d0ff
+priv const PUNCTUATION: u32 = 0x9a9aa5ff
+priv const PROPERTY: u32 = 0x8fd7e0ff
+priv const BUILTIN: u32 = 0xb281ebff
+priv const ATTRIBUTE: u32 = 0xffa14fff
+priv const HEADING: u32 = 0x4da3ffff
+
+priv fn mark(mut spans: Vec<Token>, first: u64, end: u64, color: u32) {
+    if first == end || color == 0 { return }
+    let n = spans.len()
+    if n > 0 && spans[n - 1].end == first && spans[n - 1].color == color {
+        spans[n - 1].end = end
+    } else { spans.push(Token { first, end, color }) }
+}
+
+priv fn keyword(word: str) -> u32 {
+    match word {
+        "true" | "false" | "null" | "nil" | "None" | "True" | "False" | "undefined"
+        | "NaN" | "Infinity" | "NULL" | "YES" | "NO" | "iota" => NUMBER
+        "this" | "self" | "super" | "arguments" | "it" | "Self" => BUILTIN
+        "bool" | "byte" | "char" | "void" | "int" | "short" | "long" | "float"
+        | "double" | "str" | "string" | "uint" | "usize" | "isize" | "any" | "never"
+        | "number" | "boolean" | "i8" | "i16" | "i32" | "i64" | "i128" | "rune"
+        | "u8" | "u16" | "u32" | "u64" | "u128" | "f32" | "f64" | "object" => TYPE
+        "as" | "async" | "await" | "break" | "case" | "catch" | "class" | "const"
+        | "continue" | "crate" | "def" | "default" | "defer" | "delete" | "do"
+        | "else" | "elif" | "enum" | "except" | "export" | "extends" | "extern"
+        | "fallthrough" | "finally" | "fn" | "for" | "from" | "func" | "function"
+        | "go" | "goto" | "guard" | "if" | "impl" | "import" | "in" | "interface"
+        | "is" | "lambda" | "let" | "loop" | "match" | "mod" | "move" | "mut"
+        | "namespace" | "new" | "operator" | "package" | "pass" | "priv" | "private"
+        | "protected" | "protocol" | "pub" | "public" | "raise" | "ref" | "return"
+        | "static" | "struct" | "switch" | "throw" | "throws" | "trait" | "try"
+        | "type" | "typedef" | "union" | "unsafe" | "use" | "using" | "var" | "where"
+        | "while" | "with" | "yield" | "and" | "or" | "not" | "assert" | "inline"
+        | "override" | "final" | "extension" | "fileprivate" | "internal" | "inout"
+        | "local" | "end" | "then" | "repeat" | "until" | "fi" | "done" | "esac"
+        | "select" | "range" | "chan" | "map" | "requires" | "ensures" | "service"
+        | "provide" | "needs" | "fails" | "fail" | "test" | "scope" | "fork" => KEYWORD
+        _ => 0
+    }
+}
+
+priv fn next_nonspace(line: str, start: u64) -> u64 {
+    let i = start
+    while i < line.len() && std.text.is_ascii_space(line.byte(i)) { i += 1 }
+    i
+}
+
+priv fn peek(line: str, i: u64) -> u8 {
+    if i < line.len() { line.byte(i) } else { 0 }
+}
+
+priv fn quoted(line: str, start: u64, quote: u8) -> u64 {
+    let i = start + 1
+    while i < line.len() {
+        let c = line.byte(i)
+        i += 1
+        if c == quote { break }
+        if c == 92 && i < line.len() { i += 1 }
+    }
+    i
+}
+
+priv fn markdown(line: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let start = next_nonspace(line, 0)
+    if start == line.len() { return [] }
+    if line.byte(start) == 35 {
+        mark(mut tokens, start, line.len(), HEADING)
+        return move tokens
+    }
+    let at = start
+    while at < line.len() {
+        let c = line.byte(at)
+        if c == 96 || c == 42 || c == 91 {
+            let stop = if c == 91 { 93u8 } else { c }
+            let double = c == 42 && peek(line, at+1) == 42
+            let head = at + if double { 2u64 } else { 1u64 }
+            let end = std.text.find_byte_in(line, head, line.len(), stop)
+            if end == line.len() { break }
+            let color = if c == 96 { LITERAL } else if c == 91 { FUNCTION } else if double { 0xffffffffu32 } else { 0xdfdfe6ffu32 }
+            let past = if double && peek(line, end + 1) == 42 { end + 2 } else { end + 1 }
+            mark(mut tokens, at, past, color)
+            at = past
+        } else { at += 1 }
+    }
+    move tokens
+}
+
+priv fn is_word(c: u8) -> bool { c >= 128 || c == 95 || std.text.is_ascii_alnum(c) }
+
+/// Lex the visible line only. The scanner never advances to the middle of a
+/// multibyte character when emitting a token. Escapes, missing delimiters and
+/// unusually long input require linear work and no recursion.
+pub fn highlight(line: str, language: str) -> Vec<Token> {
+    if language == "Plain text" || language.is_empty() || line.is_empty() { return [] }
+    if language == "Markdown" { return markdown(line) }
+    let hash = language == "Shell" || language == "Python" || language == "TOML" || language == "YAML"
+    let markup = language == "HTML" || language == "TSX"
+    let pairs = language == "JSON" || language == "TOML" || language == "YAML" || language == "CSS"
+    let lua = language == "Lua"
+    let rust = language == "Rust"
+    let tokens: Vec<Token> = []
+    let i = 0u64
+    let tag = false
+    let want_fn = false
+    while i < line.len() {
+        let c = line.byte(i)
+        if std.text.is_ascii_space(c) { i += 1; continue }
+        let second = peek(line, i + 1)
+        if (c == 35 && hash) || (c == 47 && second == 47 && !hash && !lua) ||
+            (lua && c == 45 && second == 45) {
+            mark(mut tokens, i, line.len(), COMMENT)
+            break
+        }
+        let block = c == 47 && second == 42 && !hash
+        let html = markup && c == 60 && second == 33 && peek(line, i + 2) == 45 && peek(line, i + 3) == 45
+        if block || html {
+            let close = if block { "*/" } else { "-->" }
+            let start = i + if block { 2u64 } else { 4u64 }
+            let end = if std.text.find_sub_in(line, start, line.len(), close) is .Some(pos) {
+                pos + close.len()
+            } else { line.len() }
+            mark(mut tokens, i, end, COMMENT)
+            i = end
+            continue
+        }
+        let first = i
+        if rust && c == 39 && std.text.is_ascii_alpha(second) && peek(line, i + 2) != 39 {
+            i += 1
+            while i < line.len() && is_word(line.byte(i)) { i += 1 }
+            mark(mut tokens, first, i, ATTRIBUTE)
+        } else if c == 34 || c == 39 || c == 96 {
+            i = quoted(line, i, c)
+            let after = peek(line, next_nonspace(line, i))
+            mark(mut tokens, first, i, if pairs && (after == 58 || after == 61) { PROPERTY } else { LITERAL })
+        } else if std.text.is_ascii_digit(c) {
+            i += 1
+            while i < line.len() {
+                let d = line.byte(i)
+                if std.text.is_ascii_alnum(d) || d == 95 || (d == 46 && std.text.is_ascii_digit(peek(line, i + 1))) {
+                    i += 1
+                } else if (d == 43 || d == 45) && (line.byte(i-1) == 101 || line.byte(i-1) == 69) {
+                    i += 1
+                } else { break }
+            }
+            mark(mut tokens, first, i, NUMBER)
+        } else if is_word(c) || c == 64 || (c == 36 && language == "Shell") {
+            i += 1
+            while i < line.len() && is_word(line.byte(i)) { i += 1 }
+            let word = line[first..i]
+            let after = peek(line, next_nonspace(line, i))
+            let color = if tag { TYPE } else if c == 64 || c == 36 { ATTRIBUTE }
+                else if want_fn { FUNCTION } else if pairs && (after == 58 || after == 61) { PROPERTY }
+                else if markup && after == 61 { ATTRIBUTE } else { keyword(word) }
+            if color == 0 {
+                if after == 40 || (rust && after == 33) { color = FUNCTION }
+                else if std.text.is_ascii_upper(c) { color = TYPE }
+                else if first > 0 && line.byte(first - 1) == 46 { color = PROPERTY }
+            }
+            mark(mut tokens, first, i, color)
+            tag = false
+            want_fn = word == "fn" || word == "func" || word == "function" || word == "def"
+        } else {
+            i += 1
+            if markup && c == 60 { tag = true }
+            let punctuation = c == 40 || c == 41 || c == 91 || c == 93 || c == 123 || c == 125 ||
+                c == 46 || c == 59 || c == 44 || c == 58
+            mark(mut tokens, first, i, if punctuation { PUNCTUATION } else { OPERATOR })
+        }
+    }
+    move tokens
+}
+
+test "preview highlighting preserves UTF-8 boundaries and Haven colors" {
+    let line = "fn 日本語(x: i32) -> bool { true } // τέλος"
+    let tokens = highlight(line, "Rust")
+    assert tokens[0].color == KEYWORD && tokens[1].color == FUNCTION
+    assert tokens[tokens.len()-1].color == COMMENT
+    for lang in ["Rust", "Swift", "Go", "Shell", "Python", "Lua", "JavaScript", "TSX", "CSS", "Markdown", "HTML", "TOML", "JSON", "YAML", "Blood"] {
+        let end = 0u64
+        for token in highlight(line, lang) {
+            assert token.first >= end && token.end > token.first && token.end <= line.len()
+            assert line.is_char_boundary(token.first) && line.is_char_boundary(token.end)
+            end = token.end
+        }
+    }
+    assert highlight(line, "Plain text").is_empty()
+    assert highlight("# Heading", "Markdown")[0].color == HEADING
+    assert highlight("-- hello", "Lua")[0].color == COMMENT
+    assert highlight(r#""field": true"#, "JSON")[0].color == PROPERTY
+    assert highlight("<title>", "HTML")[1].color == TYPE
+    assert highlight("# hello", "Python")[0].color == COMMENT
+}
+
+test "unterminated content and long lines remain a single bounded span" {
+    let line = "/*"
+    for _ in 0..50000 { line.push("é😀") }
+    let tokens = highlight(line, "Swift")
+    assert tokens.len() == 1 && tokens[0].end == line.len()
+    assert highlight("\"dangling\\", "C")[0].end == 10
+}

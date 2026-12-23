@@ -47,10 +47,12 @@ yourself; never defer to "the validator" or "a human".
   capture, what is wrong, and the likely file.
 - If there is no `visual-<n>/` folder or no captures at all for a `ui` job,
   that is blocking: say the gate's visual step did not run.
-- Behaviour no screenshot can show (drag and drop, keyboard focus, menus that
-  need a click) is covered by the view tests; don't block on it. Use the shell only for
-read-only git (`git -C <worktree> diff|log|show …`); don't edit, commit or
-push anything.
+- Offscreen Hemlock tests can check routing and workspace state. Live
+  Finder transfers, keyboard focus and menu operation need manual exercise.
+  Never claim a screenshot proves them. Missing manual runs alone do not
+  block a factory job.
+- Limit shell use to read-only git (`git -C <worktree> diff|log|show …`).
+  Never edit, commit or push anything.
 
 ## Shell rules
 

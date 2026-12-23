@@ -1,0 +1,16 @@
+Package {
+    name: "haven_files"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "localtime_r", "time", "statfs", "getfsstat", "getattrlistbulk",
+            "getxattr", "setxattr", "removexattr", "renamex_np", "fnmatch",
+            "NSRegularExpression", "regularExpressionWithPattern:options:error:",
+            "stringByReplacingMatchesInString:options:range:withTemplate:",
+            "CF*", "NSFileManager", "defaultManager", "objc_autoreleasePoolPush",
+            "objc_autoreleasePoolPop", "trashItemAtURL:resultingItemURL:error:",
+            "moveItemAtURL:toURL:error:", "copyItemAtURL:toURL:error:"
+        ]
+        macos: Link { frameworks: ["Foundation", "CoreFoundation"] }
+    }
+}

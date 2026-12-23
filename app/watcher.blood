@@ -1,0 +1,42 @@
+namespace haven
+
+/// Sample the same projected rows and eight-point top inset used when painting.
+/// Reserve one probe for the focused preview even if it has scrolled away.
+priv fn watch_rows(s: Workspace, tick: u64) -> Vec<haven_files.WatchRow> {
+    let tab = s.tabs[s.active]
+    let cols = if tab.view == 2 { std.num.max(1u64, s.grid_cols.to_u64()) } else { 1u64 }
+    let stride = match tab.view {
+        2 => s.prefs.grid_icon_size + 52.0
+        3 => 24.0f32
+        _ => 26.0f32
+    }
+    let n = s.order.len()
+    let span = hemlock.visible_rows(((n + cols - 1) / cols).to_u32(), tab.offset - 8.0, s.rows_height, stride, 0)
+    let first = std.num.min(n, span.first.to_u64() * cols)
+    let end = std.num.min(n, span.end.to_u64() * cols)
+    let cursor = (tab.selected.cursor ?? std.u32.MAX).to_u64()
+    let rows = Vec.with_capacity<haven_files.WatchRow>(std.num.min(end - first + 1, haven_files.WATCH_LIMIT))
+    if cursor < n { rows.push(s.listing.entries[s.order[cursor].to_u64()].watch_row()) }
+
+    // Cycle through pages when the viewport exceeds the per-tick budget.
+    let limit = haven_files.WATCH_LIMIT - rows.len()
+    let pages = (end - first + limit - 1) / limit
+    if pages > 0 {
+        let start = first + tick % pages * limit
+        for i in start..std.num.min(end, start + limit) {
+            if i != cursor { rows.push(s.listing.entries[s.order[i].to_u64()].watch_row()) }
+        }
+    }
+    move rows
+}
+
+fn Workspace.watch(s: Workspace, jobs: haven_files.Jobs) needs { haven_files.Darwin } {
+    let tab = s.tabs[s.active]
+    if s.loading || !tab.tag.is_empty() || tab.path.is_empty() { return }
+    jobs.submit(.Changes {
+        id: s.request
+        path: tab.path.clone()
+        since: s.listing.stamp
+        rows: watch_rows(s, haven_files.now().to_u64())
+    })
+}

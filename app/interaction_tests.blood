@@ -1,0 +1,420 @@
+namespace haven
+
+// Run the same input and worker reply handlers as the window loop. Drawing
+// offscreen builds the real Hemlock hit tree without opening any windows.
+priv struct Driver {
+    s: Workspace
+    v: Surface = Surface {}
+}
+
+priv fn Driver.draw(mut d: Driver) needs { hemlock.ink.Graphics, haven_files.Darwin } {
+    let width = if d.s.settings { 560u64 } else { 900u64 }
+    let c = hemlock.ink.begin(0, width, 560, width * 4, 1.0)
+    defer c.end()
+    c.percent_alpha = true
+    c.clear()
+    d.v.begin(width.to_f32(), 560.0)
+    if d.s.settings {
+        settings_page(d.s, mut d.v, c)
+    } else {
+        // Leave icon decoding off. Pending requests never touch the host desktop.
+        let icons = hemlock.ink.Cache.new()
+        paint(mut d.s, mut d.v, c, icons)
+        icons.stop()
+        icons.release()
+    }
+}
+
+priv fn Driver.dispatch(mut d: Driver, jobs: haven_files.Jobs, event: hemlock.native.Event)
+    needs { hemlock.native.Mac } {
+    let settings = d.s.settings
+    input(mut d.s, mut d.v, hemlock.native.Window.empty(), jobs, event, settings)
+}
+
+priv fn Driver.key(mut d: Driver, jobs: haven_files.Jobs, code: u32) needs { hemlock.native.Mac } {
+    d.dispatch(jobs, hemlock.native.Event { kind: 10, key: code })
+}
+
+priv fn Driver.cmd(mut d: Driver, jobs: haven_files.Jobs, code: u32) needs { hemlock.native.Mac } {
+    d.dispatch(jobs, hemlock.native.Event { kind: 10, key: code, command: true })
+}
+
+priv fn Driver.type_text(mut d: Driver, jobs: haven_files.Jobs, value: str) needs { hemlock.native.Mac } {
+    d.dispatch(jobs, hemlock.native.Event { kind: 10, key: 0, text: value.clone() })
+}
+
+// Bound the wait so a missing request is a test failure rather than a hang.
+priv fn Driver.reply(mut d: Driver, jobs: haven_files.Jobs) needs { std.sys.Clock, haven_files.Darwin } {
+    for _ in 0..5000 {
+        if jobs.poll() is .Some(response) {
+            d.s.receive(jobs, move response)
+            return
+        }
+        std.time.sleep(std.time.millis(1))
+    }
+    assert false
+}
+
+priv fn Driver.reloaded(mut d: Driver, jobs: haven_files.Jobs) needs { std.sys.Clock, haven_files.Darwin } {
+    assert d.s.loading
+    d.reply(jobs)
+    assert !d.s.loading && d.s.listing.error.is_empty()
+}
+
+@derive(Copy)
+priv enum Scenario { Selection, Tabs, Settings, Completion, Rename, Create, Drops }
+
+priv fn exercise(which: Scenario) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc,
+    haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.Tasks
+} {
+    let dir = std.r#test.TempDir.new() ?? { assert false; return }
+    defer dir.close_quiet()
+    let home = std.sys.Fs.resolve(dir.path()) ?? dir.path().clone()
+    exercise_at(which, home)
+}
+
+priv fn exercise_at(which: Scenario, home: str) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc,
+    haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.Tasks
+} {
+    let root = haven_files.join(home, "Project")
+    let nested = haven_files.join(root, "Nested Notes")
+    std.os.mkdir_all(nested) ?? { assert false }
+    std.sys.write_text(haven_files.join(root, "alpha.txt"), "alpha") ?? { assert false }
+    std.sys.write_text(haven_files.join(root, "beta.txt"), "beta") ?? { assert false }
+    std.sys.write_text(haven_files.join(root, ".hidden"), "secret") ?? { assert false }
+    let jobs = haven_files.Jobs.at(home, haven_files.join(home, "state.json"))
+    let state = haven_files.AppState { preview_visible: false }
+    let d = Driver { s: restore(move state, home, [root.clone()]) }
+    scope {
+        let worker = fork { jobs.serve() }
+        verify(mut d, jobs, which, root, nested)
+        jobs.stop()
+        std.tasks.Task.join_ok(move worker)
+    }
+    jobs.release()
+}
+
+priv fn verify(mut d: Driver, jobs: haven_files.Jobs, which: Scenario, root: str, nested: str)
+    needs { std.sys.Fs, std.sys.Clock, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics } {
+    d.s.load(jobs)
+    d.reloaded(jobs)
+    assert d.s.count() == 3 && d.s.active == 0
+    d.draw()
+    match which {
+        .Selection => {
+            d.dispatch(jobs, hemlock.native.Event { kind: 3, x: 350.0, y: 166.0, clicks: 1 })
+            assert d.s.active == 0 && d.s.menu.contains(.Edit(.Rename))
+            assert d.s.selected_paths()[0] == haven_files.join(root, "alpha.txt")
+            d.draw()
+            d.key(jobs, 53)
+            assert d.s.menu.is_empty() && d.s.field == .None
+            d.draw()
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 350.0, y: 140.0, control: true, clicks: 1 })
+            assert d.s.menu.contains(.OpenTab) && d.s.selected_paths()[0] == nested
+            d.key(jobs, 53)
+            d.dispatch(jobs, hemlock.native.Event { kind: 10, key: 125, shift: true })
+            assert d.s.tabs[0].selected.count == 2
+            d.cmd(jobs, 3)
+            d.type_text(jobs, "alpha")
+            assert d.s.field == .Filter && d.s.count() == 1
+            assert d.s.selected_paths()[0] == haven_files.join(root, "alpha.txt")
+            d.key(jobs, 53)
+            assert d.s.count() == 3 && d.s.tabs[0].filter.is_empty()
+        }
+        .Tabs => {
+            for key in [19u32, 20, 18] {
+                d.dispatch(jobs, hemlock.native.Event { kind: 10, key, command: true, option: true })
+                assert d.s.tabs[0].view == key - 17
+                d.draw()
+            }
+            d.key(jobs, 125)
+            assert d.s.selected_paths()[0] == nested
+            d.cmd(jobs, 17)
+            assert d.s.active == 1 && d.s.tabs[1].path.is_empty()
+            d.cmd(jobs, 13)
+            d.reloaded(jobs)
+            assert d.s.tabs.len() == 1 && d.s.closed.len() == 1
+            assert d.s.selected_paths()[0] == nested
+            d.dispatch(jobs, hemlock.native.Event { kind: 10, key: 17, command: true, shift: true })
+            assert d.s.active == 1 && d.s.tabs.len() == 2 && d.s.closed.is_empty()
+            d.cmd(jobs, 18)
+            d.reloaded(jobs)
+            assert d.s.active == 0 && d.s.tabs[0].path == root
+            d.cmd(jobs, 40)
+            assert d.s.field == .Palette && d.s.choices() > 0
+            d.key(jobs, 53)
+            assert d.s.field == .None
+        }
+        .Settings => {
+            d.cmd(jobs, 43)
+            assert d.s.settings
+            d.draw()
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, clicks: 1, x: 510.0, y: 168.0 })
+            d.reloaded(jobs)
+            assert d.s.prefs.show_hidden && d.s.count() == 4
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, clicks: 1, x: 510.0, y: 223.0 })
+            assert d.s.prefs.preview_visible
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, clicks: 1, x: 510.0, y: 369.0 })
+            assert !d.s.prefs.font_smoothing && d.s.changed
+            d.dispatch(jobs, hemlock.native.Event { kind: 22, dy:-900.0 })
+            assert d.s.settings_offset == 172.0 && d.s.tabs[0].offset == 0.0
+            d.cmd(jobs, 13)
+            assert !d.s.settings && !d.s.quit
+            d.cmd(jobs, 43)
+            d.key(jobs, 53)
+            assert !d.s.settings && d.s.prefs.show_hidden
+        }
+        .Completion => {
+            d.cmd(jobs, 37)
+            assert d.s.field == .Path && d.s.editor.selected() == root
+            d.type_text(jobs, "Nes")
+            d.reply(jobs)
+            assert d.s.completions.is_empty()
+            d.reply(jobs)
+            assert d.s.completions.len() == 1
+            d.draw()
+            d.key(jobs, 48)
+            assert d.s.editor.text == "Nested Notes/"
+            d.reply(jobs)
+            d.key(jobs, 36)
+            d.reply(jobs)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == nested && d.s.count() == 0
+            d.cmd(jobs, 33)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == root
+            d.cmd(jobs, 37)
+            d.type_text(jobs, "missing-folder")
+            d.reply(jobs)
+            d.reply(jobs)
+            d.key(jobs, 36)
+            d.reply(jobs)
+            assert d.s.message.contains("missing-folder") && d.s.tabs[0].path == root
+        }
+        .Rename => {
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 350.0, y: 166.0, clicks: 1 })
+            d.key(jobs, 120)
+            assert d.s.field == .Rename && d.s.editor.selected() == "alpha"
+            d.type_text(jobs, "renamed")
+            assert d.s.editor.text == "renamed.txt"
+            d.key(jobs, 36)
+            d.reply(jobs)
+            d.reloaded(jobs)
+            let renamed = haven_files.join(root, "renamed.txt")
+            assert d.s.selected_paths()[0] == renamed && d.s.undo.len() == 1
+            assert (std.sys.Fs.read_text(renamed) ?? "") == "alpha"
+            d.cmd(jobs, 6)
+            d.reply(jobs)
+            d.reloaded(jobs)
+            let original = haven_files.join(root, "alpha.txt")
+            assert d.s.selected_paths()[0] == original
+            assert (std.sys.Fs.read_text(original) ?? "") == "alpha"
+            assert !(std.sys.Fs.exists(renamed) ?? true)
+            // A successful undo consumes the entry, without adding the
+            // inverse operation to the same stack as an implicit redo.
+            assert d.s.undo.is_empty()
+            let last = d.s.command_id
+            d.cmd(jobs, 6)
+            assert d.s.command_id == last && d.s.selected_paths()[0] == original
+        }
+        .Create => {
+            d.dispatch(jobs, hemlock.native.Event { kind: 10, key: 45, command: true, shift: true })
+            d.reply(jobs)
+            d.reloaded(jobs)
+            assert d.s.field == .Rename && d.s.editor.selected() == "untitled folder"
+            d.type_text(jobs, "New folder")
+            d.key(jobs, 36)
+            d.reply(jobs)
+            d.reloaded(jobs)
+            let folder = haven_files.join(root, "New folder")
+            assert d.s.selected_paths()[0] == folder
+            assert d.s.count() == 4 && (std.sys.Fs.exists(folder) ?? false)
+            d.key(jobs, 36)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == folder
+        }
+        .Drops => {
+            let file = haven_files.join(root, "beta.txt")
+            d.dispatch(jobs, hemlock.native.Event { kind: 101, x: 40.0, y: 100.0, paths:[nested.clone()] })
+            d.dispatch(jobs, hemlock.native.Event { kind: 101, x: 40.0, y: 100.0, paths:[nested.clone()] })
+            assert d.s.prefs.sidebar_pins.len() == 1 && d.s.prefs.sidebar_pins[0] == nested
+            d.dispatch(jobs, hemlock.native.Event { kind: 101, x: 350.0, y: 140.0, paths:[file.clone()], option: true })
+            d.reply(jobs)
+            d.reloaded(jobs)
+            let copy = haven_files.join(nested, "beta.txt")
+            assert (std.sys.Fs.read_text(file) ?? "") == "beta"
+            assert (std.sys.Fs.read_text(copy) ?? "") == "beta"
+            d.draw()
+            let target = d.v.tree.route(41.0,122.0)
+            assert d.v.actions[target.target] == .Favorite(0)
+            d.dispatch(jobs, hemlock.native.Event { kind:101, x:41.0, y:122.0, paths:[file.clone()] })
+            d.reply(jobs)
+            d.reloaded(jobs)
+            assert !(std.sys.Fs.exists(file) ?? true)
+            assert d.s.prefs.sidebar_pins.len()==1
+            assert (std.sys.Fs.read_text(haven_files.join(nested,"beta copy.txt")) ?? "")=="beta"
+            d.dispatch(jobs, hemlock.native.Event { kind: 100, paths:[nested.clone()] })
+            d.reloaded(jobs)
+            assert d.s.active == 1 && d.s.tabs[1].path == nested && d.s.count() == 2
+        }
+    }
+}
+
+test "the first rendered tab routes secondary click, Control click, selection and filtering" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Selection)
+    }
+}
+
+test "keyboard input changes views and preserves file selection across close and reopen" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Tabs)
+    }
+}
+
+test "Settings hit targets update the workspace and close separately from the main window" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Settings)
+    }
+}
+
+test "the path field resolves a unique prefix, ignores stale replies and reports missing paths" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Completion)
+    }
+}
+
+test "rename via F2 keeps the file extension and undo restores the selected file" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Rename)
+    }
+}
+
+test "new folders enter rename mode and the confirmed folder can be opened" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Create)
+    }
+}
+
+test "file drops deduplicate pins and copy into the rendered folder row" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        exercise(.Drops)
+    }
+}
+
+test "clicking a peek row reveals it in its own folder and stale rows cannot navigate" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let child = haven_files.join(root, "A")
+        std.os.mkdir_all(child) ?? { assert false }
+        let note = haven_files.join(child, "letter.txt")
+        std.sys.write_text(note, "letter") ?? { assert false }
+        std.sys.write_text(haven_files.join(root, "sibling.txt"), "sibling") ?? { assert false }
+        let jobs = haven_files.Jobs.at(root, haven_files.join(root, "state.json"))
+        let prefs = haven_files.AppState { preview_visible: false, default_view: "Columns" }
+        let d = Driver { s: restore(move prefs, root, [root.clone()]) }
+        d.s.sidebar = false
+        scope {
+            let worker = fork { jobs.serve() }
+            d.s.load(jobs)
+            d.reloaded(jobs)
+            d.key(jobs, 124)
+            d.reply(jobs)
+            assert d.s.tabs[0].selected.has(0) && d.s.adjacent.path == child
+            let ticket = d.s.adjacent.ticket
+            d.draw()
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 260.0, y: 111.0 })
+            d.reloaded(jobs)
+            d.reply(jobs)
+            assert d.s.tabs[0].path == child && d.s.selected_paths()[0] == note
+            assert d.s.columns.len() == 1 && d.s.columns[0].path == root
+            assert d.s.columns[0].listing.entries.len() == 2
+            assert d.s.preview.kind == "Text"
+            let current = d.s.request
+            d.s.column_reply(ticket, haven_files.Listing { error: "obsolete" })
+            d.s.column_click(jobs, ticket, 0)
+            d.key(jobs, 124)
+            assert d.s.request == current && d.s.adjacent.listing.error.is_empty()
+            d.draw()
+            d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 25.0, y: 135.0 })
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == root && d.s.tabs[0].selected.has(1)
+            assert d.s.columns.is_empty()
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+test "horizontal column scrolling evicts old snapshots and the wheel targets only its own parent" {
+    provide { haven_files.Darwin, hemlock.ink.Graphics } {
+        let prefs = haven_files.AppState { default_view: "Columns" }
+        let d = Driver { s: restore(move prefs, "/", ["/a/b/c/d/e/f/g"]) }
+        d.s.sidebar = false
+        d.s.crumbs = breadcrumbs(d.s.tabs[0].path)
+        d.s.tabs[0].column_root = "/"
+        d.s.prepare_columns()
+        assert d.s.columns.len() == 7
+        for i in 0..d.s.columns.len() {
+            d.s.columns[i].ticket = i + 100
+            for j in 0..40 {
+                d.s.columns[i].listing.entries.push(haven_files.Entry { name: "file-$j" })
+                d.s.columns[i].order.push(j.to_u32())
+            }
+        }
+        d.draw()
+        assert d.s.column_x > 0.0
+        assert d.s.columns[0].listing.entries.is_empty() && d.s.columns[0].ticket == 0
+        assert d.s.columns[6].listing.entries.len() == 40
+        let scroll = d.v.tree.route(480.0, 115.0).scroll
+        assert scroll == 16
+        wheel(mut d.s, d.v, scroll, hemlock.native.Event { dy: -72.0 }, false)
+        assert d.s.columns[6].offset == 72.0 && d.s.tabs[0].offset == 0.0
+        wheel(mut d.s, d.v, scroll, hemlock.native.Event { dx: 4000.0 }, false)
+        d.draw()
+        assert d.s.column_x == 0.0 && d.s.columns[0].visible && !d.s.columns[6].visible
+        assert d.s.columns[6].listing.entries.is_empty()
+        d.s.column_reply(106, haven_files.Listing { error: "stale" })
+        assert d.s.columns[6].listing.error.is_empty()
+    }
+}
+
+test "right enters the selected directory and left reveals that directory again" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let child = haven_files.join(root, "A")
+        std.os.mkdir_all(child) ?? { assert false }
+        std.sys.write_text(haven_files.join(child, "first.txt"), "file") ?? { assert false }
+        let jobs = haven_files.Jobs.at(root, haven_files.join(root, "state.json"))
+        let prefs = haven_files.AppState { preview_visible: false, default_view: "Columns" }
+        let d = Driver { s: restore(move prefs, root, [root.clone()]) }
+        scope {
+            let worker = fork { jobs.serve() }
+            d.s.load(jobs)
+            d.reloaded(jobs)
+            d.key(jobs, 124)
+            d.reply(jobs)
+            d.key(jobs, 124)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == child && d.s.tabs[0].selected.has(0)
+            let ancestor = d.s.columns[0].ticket
+            d.reply(jobs)
+            d.key(jobs, 123)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == root && d.s.tabs[0].selected.has(0)
+            assert d.s.columns.is_empty() && d.s.adjacent.ticket != ancestor
+            d.s.column_reply(ancestor, haven_files.Listing { error: "late error" })
+            assert d.s.adjacent.listing.error.is_empty()
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}

@@ -1,0 +1,197 @@
+namespace haven_files
+
+priv fn run_command(program: str, move args: Vec<str>) -> std.sys.Output needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.stderr = .Capture
+    cmd.stdout = .Capture
+    cmd.timeout_ns = 30000000000
+    std.sys.Process.run_status(cmd) ?? std.sys.Output {
+        status: .Unknown
+        stderr: "Could not run $program"
+        stdout: ""
+    }
+}
+
+priv fn succeeded(out: std.sys.Output) -> bool {
+    if out.status is .Code { code } { return code == 0 && !out.timed_out }
+    false
+}
+
+priv fn open_item(path: str, mode: str, app: str) -> Reply needs { std.sys.Process } {
+    if !path.starts_with("/") { return .Error("Invalid path") }
+    let cmd = "/usr/bin/open"
+    let args: Vec<str> = []
+    match mode {
+        "Terminal" | "App" => {
+            if app.trim().is_empty() { return .Error("Missing app name") }
+            args.push("-a")
+            args.push(app.clone())
+        }
+        "Reveal" => args.push("-R")
+        "Editor" => {
+            // A file or saved setting is never interpolated into a shell command.
+            let parts = std.text.split_whitespace(app)
+            if parts.is_empty() || parts[0].starts_with("-") { return .Error("Invalid editor command") }
+            cmd = "/usr/bin/env"
+            for part in parts { args.push(part.clone()) }
+        }
+        "File" => {}
+        _ => { return .Error("Unknown open action") }
+    }
+    args.push(path.clone())
+    let out = run_command(cmd, move args)
+    if succeeded(out) { .Opened(path.clone()) }
+    else { .Error(if out.stderr.is_empty() { "Cannot open $path" } else { out.stderr.trim() }) }
+}
+
+priv struct Disk {
+    physical: str = ""
+    internal: bool = false
+    ejectable: bool = false
+}
+
+priv fn field(dict: u64, key: str) -> u64 needs { Darwin } {
+    if dict == 0 || Darwin.kind(dict) != Darwin.dict_kind() { return 0 }
+    let k = Darwin.cf_string(0, key, UTF8, false)
+    if k == 0 { return 0 }
+    defer Darwin.release(k)
+    Darwin.dict_item(dict, k)
+}
+
+priv fn flag(dict: u64, key: str) -> bool needs { Darwin } {
+    let value = field(dict, key)
+    value != 0 && Darwin.kind(value) == Darwin.bool_kind() && Darwin.boolean(value)
+}
+
+priv fn whole_disk(identifier: str) -> str {
+    if !identifier.starts_with("disk") { return "" }
+    let end = 4u64
+    while end < identifier.len() && std.text.is_ascii_digit(identifier.byte(end)) { end += 1 }
+    if end == 4 { "" } else { identifier[0..end].clone() }
+}
+
+priv fn parse_disk(bytes: [u8]) -> Disk needs { Darwin } {
+    let data = Darwin.cf_data(0, bytes)
+    if data == 0 { return Disk {} }
+    defer Darwin.release(data)
+    let dict = Darwin.parse(0, data, 0, 0, 0)
+    if dict == 0 { return Disk {} }
+    defer Darwin.release(dict)
+    let store = field(dict, "APFSPhysicalStores")
+    let physical = ""
+    if store != 0 && Darwin.kind(store) == Darwin.array_kind() && Darwin.count(store) > 0 {
+        physical = whole_disk(cf_text(field(Darwin.item(store, 0), "APFSPhysicalStore")))
+    }
+    if physical.is_empty() { physical = whole_disk(cf_text(field(dict, "ParentWholeDisk"))) }
+    Disk {
+        physical: move physical
+        internal: flag(dict, "Internal")
+        ejectable: flag(dict, "Ejectable") || flag(dict, "RemovableMediaOrExternalDevice")
+    }
+}
+
+priv fn disk_info(mount: str) -> Disk needs { Darwin, std.sys.Process } {
+    let out = run_command("/usr/sbin/diskutil", ["info", "-plist", mount.clone()])
+    if !succeeded(out) { return Disk {} }
+    parse_disk(out.stdout)
+}
+
+priv fn is_mounted(mount: str) -> bool needs { Darwin } {
+    if !mount.starts_with("/Volumes/") || std.path.normalize(mount) != mount { return false }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(mount) ?? { return false }
+        let data = [0u8; 2168]
+        Darwin.disk(path, mut data) == 0 && c_text(data, 88, 1024) == mount
+    }
+}
+
+priv fn eject(mount: str) -> Reply needs { Darwin, std.sys.Fs, std.sys.Process } {
+    if !is_mounted(mount) { return .Error("Not a removable mount point") }
+    let volumes = list_volumes()
+    let found = false
+    let local = false
+    for item in volumes {
+        if item.mount == mount && item.ejectable { found = true; local = item.local }
+    }
+    if !found { return .Error("Volume no longer mounted") }
+    let mode = "unmount"
+    if local {
+        let disk = disk_info(mount)
+        let boot = disk_info("/")
+        // For a shared disk, detach only this volume. Never eject siblings
+        // without an explicit multi-volume choice.
+        if !disk.physical.is_empty() && !boot.physical.is_empty() &&
+            disk.physical != boot.physical && (!disk.internal || disk.ejectable) {
+            mode = "eject"
+            for item in volumes {
+                if item.mount == mount || !item.ejectable || !item.local { continue }
+                let sibling = disk_info(item.mount)
+                if sibling.physical == disk.physical || sibling.physical.is_empty() {
+                    mode = "unmount"
+                    break
+                }
+            }
+        }
+    }
+    // diskutil resolves arbitrary paths to their enclosing disk. Recheck after
+    // the info calls to reject stale mount names, children, aliases and root.
+    if !is_mounted(mount) { return .Error("Volume no longer mounted") }
+    let out = run_command("/usr/sbin/diskutil", [mode.clone(), mount.clone()])
+    if !is_mounted(mount) { return .Ejected(mount.clone()) }
+    let message = if out.stderr.is_empty() { out.stdout.trim() } else { out.stderr.trim() }
+    let lower = std.text.lower(message)
+    if lower.contains("dissent") || lower.contains("busy") || lower.contains("in use") {
+        return .Error("Cannot eject $mount because it's in use by another app")
+    }
+    .Error(if message.is_empty() { "Could not eject $mount" } else { message.clone() })
+}
+
+test "an arbitrary path never becomes an eject request" {
+    provide { Darwin } {
+        assert !is_mounted("/")
+        assert !is_mounted("/Volumes")
+        assert !is_mounted("/Volumes/../")
+        assert !is_mounted("/Volumes/__haven_nonexistent__/child")
+        assert whole_disk("disk4s2") == "disk4"
+        let disk = parse_disk(r#"<plist version="1.0"><dict><key>ParentWholeDisk</key><string>disk3</string><key>Internal</key><true/><key>APFSPhysicalStores</key><array><dict><key>APFSPhysicalStore</key><string>disk0s2</string></dict></array></dict></plist>"#)
+        assert disk.physical == "disk0" && disk.internal
+    }
+}
+
+priv fn tagged(name: str) -> Listing needs { std.sys.Process, std.os.Libc, Darwin } {
+    let key = name.replace("\\", "\\\\").replace("'", "\\'").replace("*", "\\*")
+    let out = run_command("/usr/bin/mdfind", ["-0", "kMDItemUserTags == '$key'c"])
+    if !succeeded(out) { return Listing { error: out.stderr.clone() } }
+    let entries: Vec<Entry> = []
+    let first = 0u64
+    for i in 0..out.stdout.len() {
+        if out.stdout.byte(i) != 0 { continue }
+        let path = out.stdout[first..i].clone()
+        first = i + 1
+        if !path.starts_with("/") { continue }
+        let root = parent(path)
+        let dir = std.os.DirFd.open_dir(root) ?? { continue }
+        defer dir.close_quiet()
+        if metadata(dir, root, basename(path)) is .Some(e) {
+            e.tags = read_tags(path)
+            entries.push(move e)
+        }
+    }
+    entries.sort_by { a, b => by_name(a, b) }
+    Listing { entries: move entries }
+}
+
+priv fn resolve_location(id: u64, input: str, cwd: str, home: str) -> Reply needs { std.sys.Fs } {
+    let path = expand(input, cwd, home)
+    if path.is_empty() { return .Error("Enter a path") }
+    let resolved = std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Denied { return .Error("Permission denied: $path") }
+            return .Error("No such file or folder: $path")
+        }
+    }
+    let st = std.sys.Fs.stat(resolved) ?? { return .Error("No such file or folder: $path") }
+    if st.kind is .Dir { .Resolved { id, path: move resolved, select: "" } }
+    else { .Resolved { id, path: parent(resolved), select: move resolved } }
+}

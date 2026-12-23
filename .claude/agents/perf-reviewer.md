@@ -43,10 +43,10 @@ a command that isn't pre-approved is simply denied. So:
 ## Focus
 
 - No blocking I/O, directory listing, stat calls or Spotlight queries on the UI thread.
-- Every list stays virtualized with uniform_list; no per-row work proportional to folder size in render.
+- Use `hemlock.visible_rows` for long lists and grids. Frame work should scale with visible rows.
 - Avoid clones and allocations of whole entry lists per frame or per keystroke (sorting, fuzzy find, path completion).
 - File watching and refresh must debounce and not re-list every tab on every event.
-- Changes to listing, sorting, fuzzy find or highlighting should keep the budgets in crates/*/tests/perf.rs passing.
+- Review measurements from `scripts/blood.sh run --release haven_file_perf.main` for listing, projection, sorting and highlighting changes. The benchmark reports medians and enforces a 120 ms highlighting budget. Fuzzy search needs separate evidence for large trees and cancellation. The factory gate does not run the benchmark.
 
 ## Verdict
 

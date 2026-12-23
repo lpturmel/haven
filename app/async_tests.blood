@@ -1,0 +1,212 @@
+namespace haven
+
+test "undo twice" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac } {
+        let dir=std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home=dir.path().clone()
+        let a=haven_files.join(home,"a")
+        let b=haven_files.join(home,"b")
+        let c=haven_files.join(home,"c")
+        std.sys.write_text(a,"1") ?? { assert false }
+        let s=restore(haven_files.AppState {},home,[home.clone()])
+        let jobs=haven_files.Jobs.at(home,haven_files.join(home,"state.json"))
+        let first=haven_files.change(.Rename { path:a.clone(),name:"b" })
+        s.receive(jobs,.Changed { id:1,result:move first })
+        let second=haven_files.change(.Rename { path:b.clone(),name:"c" })
+        s.receive(jobs,.Changed { id:2,result:move second })
+        assert s.undo.len()==2
+        let step=s.undo.pop() ?? { assert false; return }
+        let result=haven_files.change(.Undo(move step))
+        s.receive(jobs,.Changed { id:3,result:move result })
+        assert std.sys.Fs.exists(b) ?? false
+        let last=s.undo.pop() ?? { assert false; return }
+        let second_result=haven_files.change(.Undo(move last))
+        s.receive(jobs,.Changed { id:4,result:move second_result })
+        jobs.stop()
+        jobs.release()
+        assert (std.sys.Fs.exists(a) ?? false) && !(std.sys.Fs.exists(c) ?? true)
+    }
+}
+
+test "drop on sidebar destination" {
+    provide { hemlock.native.Mac } {
+        let s=restore(haven_files.AppState {sidebar_pins:["/sample/dest"]},"/sample",["/sample/other"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        let v=Surface {}
+        v.begin(1240.0,780.0)
+        v.hit(.Favorite(0),10.0,100.0,190.0,28.0)
+        let e=hemlock.native.Event {kind:101,x:65.0,y:112.0,paths:["/sample/file"]}
+        input(mut s,mut v,hemlock.native.Window.empty(),jobs,e,false)
+        jobs.stop()
+        jobs.release()
+        assert s.prefs.sidebar_pins.len()==1 && s.command_id==1
+    }
+}
+
+test "old path completion must not replace next tab" {
+    provide { hemlock.native.Mac, haven_files.Darwin } {
+        let s=restore(haven_files.AppState {},"/sample",["/sample/start","/sample/other"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        s.edit(jobs,.Path)
+        s.confirm(jobs)
+        let old=s.resolution
+        s.activate(jobs,.Tab(1))
+        s.receive(jobs,.Resolved { id:old,path:"/sample/start",select:"" })
+        jobs.stop()
+        jobs.release()
+        assert s.tabs[1].path=="/sample/other"
+    }
+}
+
+test "reject transfer if any source contains the destination" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin } {
+        let dir=std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home=dir.path().clone()
+        let file=haven_files.join(home,"file")
+        let parent=haven_files.join(home,"folder")
+        let sub=haven_files.join(parent,"sub")
+        std.sys.Fs.make_dir_all(sub) ?? { assert false }
+        std.sys.write_text(file,"hi") ?? { assert false }
+        let result=haven_files.change(.Move {paths:[file.clone(),parent.clone()],dest:sub.clone()})
+        assert !result.error.is_empty()
+        assert std.sys.Fs.exists(file) ?? false
+    }
+}
+
+test "no stale rename after new tab" {
+    provide { hemlock.native.Mac, haven_files.Darwin } {
+        let s=restore(haven_files.AppState {},"/sample",["/sample/start","/sample/other"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        s.tabs[1].selection=["/sample/other/report"]
+        s.change(jobs,.NewFolder("/sample/start"))
+        s.activate(jobs,.Tab(1))
+        s.receive(jobs,.Changed {id:s.command_id,result:haven_files.Change {paths:["/sample/start/untitled folder"]}})
+        s.receive(jobs,.Listed { id:s.request, listing:haven_files.Listing { entries:[haven_files.Entry { name:"report",path:"/sample/other/report" }] } })
+        jobs.stop()
+        jobs.release()
+        assert s.field==.None
+    }
+}
+
+test "command backspace during typing is not file trash" {
+    provide { hemlock.native.Mac } {
+        let s=restore(haven_files.AppState {},"/sample",["/sample/other"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        s.accept(0,haven_files.Listing { entries:[haven_files.Entry { name:"report",path:"/sample/other/report" }] })
+        s.select(jobs,0,.Only)
+        s.edit(jobs,.Rename)
+        s.key(jobs,hemlock.native.Event { kind:10,key:51,command:true },hemlock.native.Window.empty(),false)
+        jobs.stop()
+        jobs.release()
+        assert s.command_id==0 && s.field==.Rename
+    }
+}
+
+test "Settings must not receive filesystem drops" {
+    provide { hemlock.native.Mac } {
+        let s=restore(haven_files.AppState {},"/sample",["/sample/other"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        let v=Surface {}
+        v.begin(560.0,560.0)
+        let e=hemlock.native.Event {kind:101,x:320.0,y:112.0,paths:["/sample/file"]}
+        input(mut s,mut v,hemlock.native.Window.empty(),jobs,e,true)
+        jobs.stop()
+        jobs.release()
+        assert s.command_id==0 && s.prefs.sidebar_pins.is_empty()
+    }
+}
+
+test "Open follows the remaining selection after a toggle" {
+    provide { hemlock.native.Mac } {
+        let s=restore(haven_files.AppState {},"/sample",["/sample"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        s.accept(0,haven_files.Listing { entries:[
+            haven_files.Entry { name:"a",path:"/sample/a",is_dir:true,sort_key:"a" }
+            haven_files.Entry { name:"b",path:"/sample/b",is_dir:true,sort_key:"b" }
+        ] })
+        s.select(jobs,0,.Only)
+        s.select(jobs,1,.Toggle)
+        s.select(jobs,1,.Toggle)
+        assert s.selected_paths()==["/sample/a"]
+        s.open(jobs)
+        jobs.stop()
+        jobs.release()
+        assert s.tabs[0].path=="/sample/a"
+    }
+}
+
+test "Finder file URL reveals its containing folder" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir=std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home=std.sys.Fs.resolve(dir.path()) ?? dir.path().clone()
+        let file=haven_files.join(home,"file.txt")
+        std.sys.write_text(file,"doc") ?? { assert false }
+        let s=restore(haven_files.AppState {preview_visible:false},home,[])
+        let jobs=haven_files.Jobs.at(home,haven_files.join(home,"state.json"))
+        let v=Surface {}
+        v.begin(1240.0,780.0)
+        scope {
+            let worker=fork { jobs.serve() }
+            input(mut s,mut v,hemlock.native.Window.empty(),jobs,hemlock.native.Event { kind:100,paths:[file.clone()] },false)
+            if jobs.wait() is .Some(reply) { s.receive(jobs,move reply) } else { assert false }
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+        assert s.tabs[s.active].path==home && s.selected_paths()==[file.clone()]
+    }
+}
+
+test "a pin can be removed from either location after its target disappears" {
+    provide { hemlock.native.Mac } {
+        let s=restore(haven_files.AppState { sidebar_pins:["/gone"],start_pins:["/also-gone"] },"/sample",[])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        for action in [Action.Favorite(0),Action.Pin(0)] {
+            s.context(action)
+            s.choose(jobs,0,hemlock.native.Window.empty())
+        }
+        jobs.stop()
+        jobs.release()
+        assert s.prefs.sidebar_pins.is_empty() && s.prefs.start_pins.is_empty() && s.changed
+    }
+}
+
+test "native function key text does not swallow rename and go back" {
+    provide { hemlock.native.Mac } {
+        let s=restore(haven_files.AppState {},"/sample",["/sample/other"])
+        let jobs=haven_files.Jobs.at("/sample","/sample/state.json")
+        let win=hemlock.native.Window.empty()
+        s.tabs[0].past.push("/sample")
+        s.accept(0,haven_files.Listing { entries:[haven_files.Entry { name:"report",path:"/sample/other/report" }] })
+        s.select(jobs,0,.Only)
+        s.key(jobs,hemlock.native.Event { kind:10,key:120,text:"\u{f705}" },win,false)
+        assert s.field==.Rename
+        s.key(jobs,hemlock.native.Event { kind:10,key:53 },win,false)
+        s.key(jobs,hemlock.native.Event { kind:10,key:51,text:"\u{7f}" },win,false)
+        jobs.stop()
+        jobs.release()
+        assert s.tabs[0].path=="/sample"
+    }
+}
+
+test "selection byte totals follow ranges, holes, added rows and sort order" {
+    let s=restore(haven_files.AppState {},"/sample",["/sample"])
+    s.accept(0,haven_files.Listing { entries:[
+        haven_files.Entry { name:"d", is_dir:true,size:4096,sort_key:"d" }
+        haven_files.Entry { name:"a",size:4,sort_key:"a" }
+        haven_files.Entry { name:"b",size:8,sort_key:"b" }
+        haven_files.Entry { name:"c",size:16,sort_key:"c" }
+    ] })
+    s.tabs[0].selected.select(4,0,.Only)
+    assert s.selected_bytes()==0
+    s.tabs[0].selected.select(4,2,.Extend)
+    assert s.selected_bytes()==12
+    s.tabs[0].selected.select(4,1,.Toggle)
+    s.tabs[0].selected.select(4,3,.Toggle)
+    assert s.selected_bytes()==24
+    s.tabs[0].selected.all(4)
+    assert s.selected_bytes()==28
+}

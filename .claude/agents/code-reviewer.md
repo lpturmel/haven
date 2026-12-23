@@ -44,10 +44,10 @@ a command that isn't pre-approved is simply denied. So:
 
 - Fail any test that was weakened, skipped, deleted or special-cased to pass.
 - Fail changes outside the spec's scope.
-- Fail filesystem work on the UI thread; it must go through cx.spawn plus cx.background_executor().spawn.
-- Fail any gpui dependency added to haven-core; logic changes there need unit tests, view-state changes need TestAppContext tests.
-- Check that haven_core::volumes::eject only ever receives a real mount point, and that new drop targets use views::file_drop_target.
-- Flag edits to vendor/gpui that are not marked and recorded in vendor/gpui/HAVEN_PATCHES.md.
+- Fail blocking filesystem work on the UI thread. Check that `haven_files.Jobs` or the Hemlock image cache handles it and stale replies are discarded.
+- Keep `files/` independent of rendering. Require Blood unit tests for changed logic and offscreen event tests in `app/` for view-state changes.
+- Check that `files/platform.blood` validates the exact mount immediately before eject and that drops follow `Workspace.destination` and the transfer checks in `files/operations.blood`.
+- Review Hemlock changes through the pinned commit in `hemlock.rev`. Flag edits under the generated `target/hemlock/` tree.
 
 ## Verdict
 

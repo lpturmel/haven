@@ -1,0 +1,86 @@
+namespace haven
+
+test "bulk preview coalesces edits, preserves extensions, checks disk twice and supports undo" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        let path = haven_files.join(home, "IMG-1.PNG")
+        let dest = haven_files.join(home, "p-shot-1-z 1.PNG")
+        std.sys.write_text(path, "original") ?? { assert false }
+        let s = restore(haven_files.AppState {}, home, [home.clone()])
+        s.accept(s.request, haven_files.snapshot(home, true))
+        s.tabs[s.active].selected.all(s.count())
+        let jobs = haven_files.Jobs.at(home, haven_files.join(home, "state.json"))
+        let win = hemlock.native.Window.empty()
+        scope {
+            let worker = fork { jobs.serve() }
+            s.edit(jobs, .Bulk)
+            let fields = [r"IMG-(\d+)", r"Shot-$1", "p-", "-z"]
+            for i in 0..4 {
+                assert s.bulk.index == i
+                s.editor.insert(fields[i])
+                s.edited(jobs)
+                s.type_key(jobs, hemlock.native.Event { key: 48 }, win)
+            }
+            assert s.bulk.index == 0
+            s.bulk_option(jobs, .Regex)
+            s.bulk_option(jobs, .Number)
+            s.bulk_option(jobs, .Case)
+            s.confirm(jobs)
+            assert s.command_id == 0
+            for _ in 0..2 {
+                let reply = jobs.wait() ?? { assert false; break }
+                s.receive(jobs, move reply)
+            }
+            assert s.bulk.ready() && s.bulk.preview.names[0] == "p-shot-1-z 1.PNG"
+            std.sys.write_text(dest, "other") ?? { assert false }
+            s.confirm(jobs)
+            let blocked = jobs.wait() ?? { assert false; return }
+            s.receive(jobs, move blocked)
+            assert s.field == .Bulk && s.bulk.preview.error.contains("already exists")
+            assert (std.sys.Fs.read_text(dest) ?? "") == "other"
+            s.preview_bulk(jobs)
+            let conflict = jobs.wait() ?? { assert false; return }
+            s.receive(jobs, move conflict)
+            assert !s.bulk.ready() && s.bulk.preview.error.contains("already exists")
+            s.bulk_option(jobs, .Extension)
+            let ok = jobs.wait() ?? { assert false; return }
+            s.receive(jobs, move ok)
+            assert s.bulk.preview.names[0] == "p-shot-1.png-z 1"
+            s.bulk_option(jobs, .Apply)
+            let applied = jobs.wait() ?? { assert false; return }
+            s.receive(jobs, move applied)
+            assert s.field == .None && s.undo.len() == 1
+            let undo = s.undo.pop() ?? { assert false; return }
+            assert haven_files.change(.Undo(move undo)).error.is_empty()
+            assert (std.sys.Fs.read_text(path) ?? "") == "original"
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+test "bulk cancel rejects late replies and the preview scrolls only the first 200 rows" {
+    provide { hemlock.ink.Graphics } {
+        let s = restore(haven_files.AppState {}, "/sample", ["/sample/dir"])
+        s.field = .Bulk
+        for i in 0..220 { s.bulk.paths.push("/sample/dir/$i.txt") }
+        let jobs = haven_files.Jobs.at("/sample", "/sample/state")
+        s.preview_bulk(jobs)
+        let id = s.bulk.waiting
+        let c = hemlock.ink.begin(0, 900, 560, 3600, 1.0)
+        let v = Surface {}
+        v.begin(900.0, 560.0)
+        bulk_dialog(s, mut v, c)
+        c.end()
+        assert s.bulk.scroll_limit() == 3596.0
+        assert v.actions[v.tree.route(200.0, 152.0).target] == .BulkOption(.Field(0))
+        s.bulk_option(jobs, .Cancel)
+        s.receive_bulk(jobs, id, haven_files.RenamePreview { error: "stale" })
+        assert s.field == .None && s.bulk.paths.is_empty() && s.bulk.preview.error.is_empty()
+        jobs.stop()
+        jobs.release()
+    }
+}

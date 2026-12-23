@@ -1,0 +1,253 @@
+namespace haven_files
+
+pub enum Job {
+    PreviewRename { id: u64, paths: Vec<str>, spec: BulkRename }
+    ReadTags { id: u64, packed: Vec<u8> }
+    Find { id: u64, root: str, query: str, show_hidden: bool, respect_gitignore: bool }
+    Size { id: u64, path: str }
+    Tagged { id: u64, name: str }
+    Resolve { id: u64, input: str, cwd: str }
+    Open { path: str, mode: str, app: str }
+    Eject(str)
+    Change { id: u64, operation: Operation }
+    Preview { id: u64, path: str }
+    Complete { id: u64, input: str, cwd: str, show_hidden: bool }
+    Changes { id: u64, path: str, since: i64, rows: Vec<WatchRow> }
+    List { id: u64, path: str, show_hidden: bool }
+    Volumes
+    LoadState
+    SaveState(AppState)
+}
+
+pub enum Reply {
+    Renames { id: u64, preview: RenamePreview }
+    TagRows { id: u64, tags: Map<str, Vec<Tag>> }
+    Found { id: u64, matches: Vec<FuzzyMatch> }
+    Size { id: u64, path: str, bytes: u64 }
+    Resolved { id: u64, path: str, select: str }
+    Opened(str)
+    Ejected(str)
+    Changed { id: u64, result: Change }
+    Preview { id: u64, preview: Preview }
+    Completed { id: u64, candidates: Vec<Candidate> }
+    Changes { id: u64, stamp: i64 }
+    Unchanged
+    Listed { id: u64, listing: Listing }
+    Volumes(Vec<Volume>)
+    State(AppState)
+    Saved
+    Error(str)
+}
+
+/// Borrow this queue in the event loop and a background worker. Every list
+/// request echoes its caller's id so a stale directory can be discarded.
+pub struct Jobs {
+    priv home: str
+    priv state_file: str
+    priv scans: std.sync.Channel<Job>
+    priv latest_tags: std.sync.Atomic<u64>
+    priv latest: std.sync.Atomic<u64>
+    priv watching: std.sync.Atomic<bool>
+    priv stopping: std.sync.Atomic<bool>
+    priv pending: std.sync.Channel<Job>
+    priv done: std.sync.Channel<Reply>
+}
+
+pub fn Jobs.new() -> Jobs needs { std.sys.Env } {
+    Jobs.at(home_dir(), state_path())
+}
+
+pub fn Jobs.at(home: str, file: str) -> Jobs {
+    Jobs {
+        home: home.clone()
+        state_file: file.clone()
+        scans: std.sync.Channel.unbounded<Job>()
+        latest_tags: std.sync.Atomic.new<u64>(0)
+        latest: std.sync.Atomic.new<u64>(0)
+        watching: std.sync.Atomic.new<bool>(false)
+        stopping: std.sync.Atomic.new<bool>(false)
+        pending: std.sync.Channel.unbounded<Job>()
+        done: std.sync.Channel.unbounded<Reply>()
+    }
+}
+
+pub fn Jobs.submit(j: Jobs, move request: Job) {
+    if request is .Find { id, .. } { j.latest.store(id, .Release) }
+    // Slow volumes must not accumulate an unbounded backlog of polls.
+    if request is .Changes { .. } {
+        if j.watching.swap(true, .AcqRel) { return }
+    }
+    if (request is .PreviewRename { .. }) || (request is .Size { .. }) || (request is .Find { .. }) || (request is .Tagged { .. }) {
+        let _ = j.scans.send(move request)
+    } else { let _ = j.pending.send(move request) }
+}
+
+pub fn Jobs.poll(j: Jobs) -> Option<Reply> {
+    j.done.try_recv().ok()
+}
+
+pub fn Jobs.wait(j: Jobs) -> Option<Reply> {
+    .Some(j.done.recv() ?? { return .None })
+}
+
+pub fn Jobs.cancel_find(j: Jobs) { j.latest.store(std.u64.MAX, .Release) }
+
+pub fn Jobs.stop(j: Jobs) {
+    j.stopping.store(true, .Release)
+    j.latest_tags.store(std.u64.MAX, .Release)
+    j.cancel_find()
+    j.scans.close()
+    j.pending.close()
+}
+
+pub fn Jobs.release(move j: Jobs) {
+    let Jobs { pending, scans, done, .. } = move j
+    scans.release()
+    pending.release()
+    done.release()
+}
+
+priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
+    match move job {
+        .PreviewRename { id, paths, spec } => {
+            let preview = rename_preview(paths, spec)
+            if preview.error.is_empty() {
+                let targets: Vec<str> = []
+                preview.error = rename_targets(paths, preview.names, mut targets)
+            }
+            .Renames { id, preview: move preview }
+        }
+        .ReadTags { id, packed } => deferred_tags(id, packed, j.latest_tags)
+        .Find { id, root, query, show_hidden, respect_gitignore } => {
+            let matches = find_paths(root, query, show_hidden, respect_gitignore, id, j.latest)
+            if j.latest.load(.Acquire) != id { return .Unchanged }
+            .Found { id, matches: move matches }
+        }
+        .Size { id, path } => {
+            let bytes = folder_size(path, j.stopping)
+            .Size { id, path: move path, bytes }
+        }
+        .Tagged { id, name } => .Listed { id, listing: tagged(name) }
+        .Resolve { id, input, cwd } => resolve_location(id, input, cwd, j.home)
+        .Open { path, mode, app } => open_item(path, mode, app)
+        .Eject(mount) => eject(mount)
+        .Change { id, operation } => .Changed { id, result: change(operation) }
+        .Preview { id, path } => .Preview { id, preview: preview(path) }
+        .Complete { id, input, cwd, show_hidden } =>
+            .Completed { id, candidates: complete(input, cwd, j.home, show_hidden, 64) }
+        .Changes { id, path, since, rows } => {
+            defer j.watching.store(false, .Release)
+            let stamp = dir_stamp(path)
+            if stamp != since || rows_changed(path, rows) { .Changes { id, stamp } } else { .Unchanged }
+        }
+        .List { id, path, show_hidden } => {
+            if path.starts_with("file://") { path = expand(path, j.home, j.home) }
+            let listing = list_location(path, show_hidden)
+            .Listed { id, listing: move listing }
+        }
+        .Volumes => .Volumes(list_volumes())
+        .LoadState => .State(load_from(j.state_file, j.home))
+        .SaveState(state) => {
+            save_to(j.state_file, state) catch {
+                std.sys.IoError { path, .. } => { return .Error("Could not save $path") }
+            }
+            .Saved
+        }
+    }
+}
+
+priv fn serve_queue(j: Jobs, pending: std.sync.Channel<Job>, cancellable: bool)
+    needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
+    while true {
+        let request = pending.recv() ?? { break }
+        if cancellable && j.stopping.load(.Acquire) { break }
+        let reply = process(j, move request)
+        if reply is .Unchanged { continue }
+        if !cancellable && !j.stopping.load(.Acquire) {
+            if reply is .Listed { id, listing } {
+                j.latest_tags.store(id, .Release)
+                if listing.entries.len() > 400 {
+                    let next = Job.ReadTags { id, packed: packed_paths(listing.entries) }
+                    let _ = j.done.send(move reply)
+                    let _ = j.scans.send(move next)
+                    continue
+                }
+            }
+        }
+        let _ = j.done.send(move reply)
+    }
+}
+
+/// Keep the request queue ordered for saves and mutations. A separate scanner
+/// can traverse a large project without holding up listings or path completion.
+pub fn Jobs.serve(j: Jobs) needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process, std.tasks.Tasks } {
+    scope {
+        let scans = fork { serve_queue(j, j.scans, true) }
+        serve_queue(j, j.pending, false)
+        std.tasks.Task.join_ok(move scans)
+    }
+    j.done.close()
+}
+
+test "background worker can list and shut down without blocking event delivery" {
+    provide { std.sys.Host, std.os.Libc, Darwin, std.tasks.PoolTasks } {
+        let jobs = Jobs.new()
+        scope {
+            let worker = fork { jobs.serve() }
+            jobs.submit(.List { id: 7, path: "/", show_hidden: false })
+            if jobs.wait() is .Some(.Listed { id, listing }) {
+                assert id == 7
+                assert listing.error.is_empty()
+                assert !listing.entries.is_empty()
+            } else { assert false }
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+priv fn wait_icon(queue: std.sync.Channel<u64>) {
+    let _ = queue.recv() ?? 0u64
+}
+
+test "list and scan progress with two idle image consumers and quit drains mutations" {
+    provide { std.sys.Host, std.os.Libc, Darwin, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let home = dir.path()
+        let config = join(home, "state.json")
+        let file = join(home, "note.txt")
+        std.sys.write_text(file, "abc") ?? { assert false }
+        let jobs = Jobs.at(home, config)
+        let icons = std.sync.Channel.new<u64>(16)
+        scope {
+            let fs = fork { jobs.serve() }
+            let one = fork { wait_icon(icons) }
+            let two = fork { wait_icon(icons) }
+            jobs.submit(.List { id: 1, path: home.clone(), show_hidden: false })
+            jobs.submit(.Find { id: 55, root: home.clone(), query: "note", show_hidden: false, respect_gitignore: true })
+            let listed = false
+            let matched = false
+            for _ in 0..2 {
+                let result = jobs.done.recv_timeout(5000000000)
+                if result is .Ok(.Listed { id, listing }) { listed = id == 1 && listing.entries.len() == 1 }
+                if result is .Ok(.Found { id, matches }) { matched = id == 55 && matches.len() == 1 }
+            }
+            jobs.submit(.Change { id: 8, operation: .Rename { path: file.clone(), name: "renamed" } })
+            jobs.submit(.SaveState(AppState { default_view: "Grid" }))
+            jobs.submit(.SaveState(AppState { default_view: "Columns" }))
+            jobs.stop()
+            icons.close()
+            std.tasks.Task.join_ok(move fs)
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+            assert listed && matched
+        }
+        assert jobs.done.len() == 3
+        jobs.release()
+        icons.release()
+        assert exists(join(home, "renamed"))
+        assert load_from(config, home).default_view == "Columns"
+    }
+}

@@ -1,0 +1,222 @@
+namespace haven_files
+
+@derive(std.Json)
+pub struct Tag {
+    name: str
+    color: str = "None"
+}
+
+@derive(std.Json)
+pub struct SortSpec {
+    keys: Vec<SortField> = by_name_key()
+    folders_first: bool = true
+}
+
+@derive(std.Json)
+pub struct FolderPrefs {
+    view: str = "List"
+    sort: SortSpec = SortSpec {}
+}
+
+@derive(std.Json)
+pub struct Session {
+    tabs: Vec<Option<str>> = []
+    active: u64 = 0
+}
+
+@derive(std.Json)
+pub struct AppState {
+    version: u32 = 1
+    sidebar_pins: Vec<str> = []
+    start_pins: Vec<str> = []
+    tags: Vec<Tag> = []
+    folder_prefs: Map<str, FolderPrefs> = Map.new()
+    default_view: str = "List"
+    default_sort: SortSpec = SortSpec {}
+    show_hidden: bool = false
+    preview_visible: bool = true
+    sidebar_width: f32 = 220.0
+    preview_width: f32 = 360.0
+    grid_icon_size: f32 = 72.0
+    collapsed_sections: Vec<str> = []
+    history: Vec<Recent> = []
+    session: Session = Session {}
+    terminal_app: str = "Terminal"
+    editor_command: str = "code"
+    respect_gitignore: bool = true
+    font_smoothing: bool = true
+}
+priv fn by_name_key() -> Vec<SortField> { [SortField { key: "Name" }] }
+
+pub struct SortField { key: str, descending: bool = false }
+
+impl std.Json for SortField {
+    fn to_json(x: SortField, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.json.put_str(mut out, mut at, x.key)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(x.descending, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SortField fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn absent() -> SortField fails { std.json.Bad } { SortField { key: "Name" } }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SortField fails { std.json.Bad } {
+        let first = at
+        std.json.skip_value_at(bytes, mut at, depth)?
+        let cursor = std.json.Cursor.new(bytes[first..at])
+        let key = cursor.index(0)?.as_str()?
+        let descending = cursor.index(1)?.as_bool()?
+        SortField { key: move key, descending }
+    }
+}
+
+pub struct Recent { path: str, used: u64 = 0 }
+
+impl std.Json for Recent {
+    fn to_json(x: Recent, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.json.put_str(mut out, mut at, x.path)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(x.used, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Recent fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn absent() -> Recent fails { std.json.Bad } { Recent { path: "" } }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Recent fails { std.json.Bad } {
+        let first = at
+        std.json.skip_value_at(bytes, mut at, depth)?
+        let cursor = std.json.Cursor.new(bytes[first..at])
+        let path = cursor.index(0)?.as_str()?
+        let used = cursor.index(1)?.as_u64()?
+        Recent { path: move path, used }
+    }
+}
+
+pub fn default_tags() -> Vec<Tag> {
+    let result: Vec<Tag> = []
+    for name in ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"] {
+        result.push(Tag { name: name.clone(), color: name.clone() })
+    }
+    move result
+}
+
+pub fn state_path() -> str needs { std.sys.Env } {
+    join(std.sys.Env.var("HAVEN_STATE_DIR") ?? join(home_dir(), "Library/Application Support/Haven"), "state.json")
+}
+
+pub fn decode_state(json: str) -> AppState fails { std.json.Bad } {
+    std.json.decode<AppState>(json)?
+}
+
+pub fn load_state() -> AppState needs { std.sys.Fs, std.sys.Env } {
+    load_from(state_path(), home_dir())
+}
+
+pub fn load_from(file: str, home: str) -> AppState needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16777216) ?? std.bytes.Bytes.new()
+    let text = bytes.to_str() ?? "{}"
+    let state = decode_state(text) ?? AppState {}
+    if state.sidebar_width <= 0.0 || state.sidebar_width > 16384.0 { state.sidebar_width = 220.0 }
+    if state.preview_width <= 0.0 || state.preview_width > 16384.0 { state.preview_width = 360.0 }
+    if state.grid_icon_size <= 0.0 || state.grid_icon_size > 1024.0 { state.grid_icon_size = 72.0 }
+    let cursor = std.json.Cursor.new(text)
+    if (try cursor.field("tags")).is_err() { state.tags = default_tags() }
+    if (try cursor.field("start_pins")).is_err() {
+        for folder in ["Desktop", "Documents", "Downloads"] {
+            let path = join(home, folder)
+            if (std.sys.Fs.exists(path) ?? false) { state.start_pins.push(move path) }
+        }
+    }
+    if (try cursor.field("terminal_app")).is_err() && (std.sys.Fs.exists("/Applications/Ghostty.app") ?? false) {
+        state.terminal_app = "Ghostty"
+    }
+    move state
+}
+
+/// Preserve corrupt input before replacing it. A newer schema, unreadable
+/// file or symlink is left alone rather than treated as an empty session.
+priv fn save_payload(path: str, state: AppState) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded = std.json.encode(state)
+    let original = std.sys.Fs.read_regular_bounded_nofollow(path, 16777216) catch {
+        std.sys.IoError { kind, path: failed } => {
+            if kind is .NotFound { return move encoded }
+            fail std.sys.IoError { kind, path: failed.clone() }
+        }
+    }
+    let decoded = try std.json.decode_bytes<AppState>(original)
+    if decoded is .Ok(previous) {
+        if previous.version != 1 { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        // Preserve extension fields from other builds of the same schema.
+        let prior = std.json.decode_bytes<Map<str, std.json.Value>>(original) ?? {
+            fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+        }
+        let output = std.json.decode<Map<str, std.json.Value>>(encoded) ?? {
+            fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+        }
+        for key in prior.keys_view() {
+            if !output.contains(key) {
+                let value = prior.get(key) ?? { continue }
+                output.insert(key.clone(), move value)
+            }
+        }
+        return std.json.encode(output)
+    }
+    let backup = "$path.corrupt-${std.perf.now_ns()}"
+    let fd = std.sys.Fs.open(backup, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, original)?
+    std.sys.Fs.sync(fd, .Stable)?
+    move encoded
+}
+
+pub fn save_to(path: str, state: AppState) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent(path))?
+    let payload = save_payload(path, state)?
+    std.sys.Fs.write_atomic(path, payload)?
+}
+
+pub fn save_state(state: AppState) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    save_to(state_path(), state)?
+}
+
+test "state accepts legacy partial sessions and tuple arrays" {
+    let json = r#"{"default_view":"Grid","default_sort":{"keys":[["Size",true]]},"session":{"tabs":[null,"/tmp"],"active":1},"history":[["/tmp/example",40]]}"#
+    let state = decode_state(json) ?? AppState {}
+    assert state.default_view == "Grid"
+    assert state.default_sort.keys[0].descending
+    assert state.session.active == 1
+    assert state.history[0].used == 40
+    let restored = decode_state(std.json.encode(state)) ?? AppState {}
+    assert restored.session.tabs[0].is_none()
+    assert restored.session.tabs[1] == Option.Some("/tmp")
+}
+
+test "saving backs up invalid state and refuses to downgrade a later version" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let file = join(dir.path(), "state.json")
+        std.sys.write_text(file, "corrupt!") ?? { assert false }
+        save_to(file, AppState { default_view: "Grid" }) ?? { assert false }
+        let found = false
+        for entry in std.sys.Fs.list(dir.path()) ?? [] {
+            if !entry.name.starts_with("state.json.corrupt-") { continue }
+            found = (std.sys.Fs.read_text(join(dir.path(), entry.name)) ?? "") == "corrupt!"
+        }
+        assert found && load_from(file, dir.path()).default_view == "Grid"
+        let extension = r#"{"version":1,"custom":{"values":[1,2]}}"#
+        std.sys.write_text(file, extension) ?? { assert false }
+        save_to(file, AppState { default_view: "Columns" }) ?? { assert false }
+        let preserved = std.sys.Fs.read_text(file) ?? ""
+        assert preserved.contains(r#""custom":{"values":[1,2]}"#)
+        assert load_from(file, dir.path()).default_view == "Columns"
+        let newer = r#"{"version":2,"future_setting":"unknown"}"#
+        std.sys.write_text(file, newer) ?? { assert false }
+        assert (try save_to(file, AppState {})).is_err()
+        assert (std.sys.Fs.read_text(file) ?? "") == newer
+    }
+}

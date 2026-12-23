@@ -1,0 +1,186 @@
+namespace haven
+
+fn heading(c:hemlock.ink.Canvas, x:f32, y:f32, icon:str, name:str) needs { hemlock.ink.Graphics } {
+    glyph(c,icon,x,y,16,MUTED)
+    c.text(name,x+24.0,y-0.1,320.0,16.0,600,TEXT)
+}
+
+fn start_page(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.Cache, x:f32, bottom:f32) needs { hemlock.ink.Graphics, haven_files.Darwin } {
+    let room = v.width-x-35.0
+    let offset = s.tabs[s.active].offset
+    let top = 126.0-offset
+    c.clip(x,91.0,room,bottom-91.0)
+    v.tree.push_clip(hemlock.Rect.xywh(x,91.0,room,bottom-91.0))
+    heading(c,x,top,"pin","Pinned")
+    let cols = std.num.max(1u64,((room+6.0)/110.0).to_u64())
+    let n = s.prefs.start_pins.len()
+    if n == 0 { c.text("Drop files and folders here to pin",x,top+52.0,room,12.0,400,FAINT) }
+    for i in 0..n {
+        let path = s.prefs.start_pins[i]
+        let left = x+(i%cols).to_f32()*110.0
+        let y = top+24.0+(i/cols).to_f32()*112.0
+        if y+106.0 < 91.0 || y > bottom { continue }
+        v.button(c,.Pin(i),left,y,104.0,106.0,8.0,0)
+        icons.icon(c,path,left+24.0,y+9.0,56.0)
+        center(c,haven_files.basename(path),left+52.0,y+81.0,88.0,12.0,400,TEXT)
+    }
+    let drives = top+51.0+std.num.max(1u64,(n+cols-1)/cols).to_f32()*112.0
+    heading(c,x,drives,"hard-drive","Drives")
+    let across = std.num.max(1u64,((room+12.0)/262.0).to_u64())
+    for i in 0..s.volumes.len() {
+        let d = s.volumes[i]
+        let left = x+(i%across).to_f32()*262.0
+        let y = drives+25.0+(i/across).to_f32()*89.0
+        let used = d.used_fraction()
+        v.hit(.Drive(i),left,y,250.0,77.0)
+        panel(c,left,y,250.0,77.0,8.0,POP,0xffffff14)
+        icons.icon(c,d.mount,left+13.0,y+18.0,40.0)
+        c.text(d.name,left+65.0,y+24.0,if d.ejectable { 146.0 } else { 172.0 },13.0,500,TEXT)
+        if d.ejectable {
+            v.button(c,.Eject(i),left+217.0,y+14.0,20.0,20.0,4.0,0)
+            glyph(c,"eject",left+221.0,y+24.0,13,DIM)
+        }
+        let label = "${haven_files.size(d.available)} free of ${haven_files.size(d.total)}"
+        c.text(label,left+65.0,y+47.0,172.0,11.0,400,MUTED)
+        c.panel(left+65.0,y+60.0,172.0,4.0,2.0,HOVER,0)
+        c.panel(left+65.0,y+60.0,172.0*used,4.0,2.0,if used>0.9 { 0xff453aff } else { 0x0a84ffff },0)
+    }
+    let recent = drives+54.0+((s.volumes.len()+across-1)/across).to_f32()*89.0
+    heading(c,x,recent,"history","Recently used files")
+    let entries = s.prefs.history.len()
+    let range = hemlock.visible_rows(entries.to_u32(),91.0-recent-25.0,bottom-91.0,30.0,0)
+    if entries == 0 { c.text("Nothing yet",x,recent+40.0,room,12.0,400,FAINT) }
+    for i in range.first.to_u64()..range.end.to_u64() {
+        let r = s.prefs.history[i]
+        let y = recent+40.0+i.to_f32()*30.0
+        v.button(c,.Recent(i),x,y-15.0,room,30.0,6.0,0)
+        icons.type_icon(c,std.path.extension(r.path) ?? "",x+8.0,y-9.0,18.0)
+        c.text(haven_files.basename(r.path),x+36.0,y,room-450.0,13.0,400,TEXT)
+        let path = haven_files.tildify(haven_files.parent(r.path),s.home)
+        c.text(path,x+room-408.0,y,300.0,12.0,400,MUTED)
+        c.text(haven_files.relative(r.used.to_i64()),x+room-83.0,y,90.0,12.0,400,FAINT)
+    }
+    v.tree.pop_clip()
+    c.restore()
+}
+
+fn toggle(mut v:Surface,c:hemlock.ink.Canvas,a:Action,y:f32,on:bool) needs { hemlock.ink.Graphics } {
+    v.hit(a,35.0,y-18.0,490.0,36.0)
+    c.panel(491.0,y-10.0,34.0,20.0,10.0,if on { 0x0a84ffff } else { ACTIVE },0)
+    c.panel(if on { 507.0 } else { 493.0 },y-8.0,16.0,16.0,8.0,0xffffffff,0)
+}
+
+fn label(c:hemlock.ink.Canvas,y:f32,title:str,hint:str) needs { hemlock.ink.Graphics } {
+    c.text(title,35.0,y,350.0,13.0,400,TEXT)
+    c.text(hint,35.0,y+22.0,450.0,12.0,400,FAINT)
+}
+
+fn settings_page(s:Workspace,mut v:Surface,c:hemlock.ink.Canvas) needs { hemlock.ink.Graphics } {
+    c.panel(0.0,0.0,560.0,560.0,0.0,CARD,0)
+    v.hit(.Drag,0.0,0.0,560.0,40.0)
+    center(c,"Settings",280.0,20.0,200.0,13.0,600,TEXT)
+    c.fill(0.0,39.0,560.0,1.0,0.0,RULE)
+    c.clip(0.0,40.0,560.0,520.0)
+    v.tree.push_clip(hemlock.Rect.xywh(0.0,40.0,560.0,520.0))
+    let d = 0.0f32-s.settings_offset
+    for i in 0..4 {
+        let y = [80.0f32,335.0,487.0,652.0][i]+d
+        c.text(["GENERAL","APPEARANCE","TOOLS","DEFAULT FILE VIEWER"][i],22.0,y-15.0,400.0,11.0,600,MUTED)
+        panel(c,20.0,y,520.0,[213.0f32,110.0,123.0,60.0][i],8.0,POP,0xffffff14)
+    }
+    let prefs = s.prefs
+    label(c,104.0+d,"Default view","Used for folders you haven't set a view for")
+    panel(c,306.0,99.0+d,219.0,30.0,7.0,FIELD,ACTIVE)
+    for i in 0..3 {
+        let x = [309.0f32,370.0,434.0][i]
+        let w = [59.0f32,62.0,88.0][i]
+        let mode = i.to_u32()+1
+        let on = view_code(prefs.default_view)==mode
+        let fg = if on { TEXT } else { MUTED }
+        v.button(c,.Default(mode),x,102.0+d,w,24.0,6.0,if on { ACTIVE } else { 0 })
+        glyph(c,["list","layout-grid","columns-3"][i],x+10.0,114.0+d,13,fg)
+        c.text(view_name(mode),x+28.0,114.0+d,w-28.0,12.0,500,fg)
+    }
+    label(c,158.0+d,"Show hidden files","Dotfiles and hidden items (⇧⌘.)")
+    toggle(mut v,c,.Hidden,168.0+d,prefs.show_hidden)
+    label(c,213.0+d,"Show preview pane","Quick look at the selection (⌥⌘P)")
+    toggle(mut v,c,.Preview,223.0+d,prefs.preview_visible)
+    label(c,268.0+d,"Fuzzy find respects .gitignore","")
+    toggle(mut v,c,.Ignore,268.0+d,prefs.respect_gitignore)
+    label(c,359.0+d,"Font smoothing","Heavier, crisper text like native apps (best on non-Retina)")
+    toggle(mut v,c,.Smoothing,369.0+d,prefs.font_smoothing)
+    label(c,417.0+d,"Grid icon size","")
+    panel(c,419.0,402.0+d,106.0,30.0,7.0,FIELD,ACTIVE)
+    center(c,"${prefs.grid_icon_size.to_u32()} pt",472.0,417.0+d,44.0,12.0,400,TEXT)
+    for i in 0..2 {
+        let x = 422.0+i.to_f32()*76.0
+        v.button(c,.Icon(if i==0 { -8 } else { 8 }),x,405.0+d,24.0,24.0,6.0,0)
+        glyph(c,if i==0 { "minus" } else { "plus" },x+6.0,417.0+d,13,TEXT)
+        let y = 521.0+d+i.to_f32()*54.0
+        let field = if i==0 { Field.Terminal } else { Field.Editor }
+        let active = s.field == field
+        label(c,y-10.0,if i==0 { "Terminal app" } else { "Editor command" },if i==0 { "Open in Terminal (⌥⌘T)" } else { "Open in Editor (⌥⌘E)" })
+        panel(c,325.0,y-13.0,200.0,26.0,6.0,FIELD,if active { BLUE } else { ACTIVE })
+        v.hit(.Edit(field),325.0,y-13.0,200.0,26.0)
+        if active { field_text(s,c,334.0,y+1.0,182.0) }
+        else if i==0 { c.text(prefs.terminal_app,334.0,y+1.0,182.0,13.0,400,TEXT) }
+        else { c.text(prefs.editor_command,334.0,y+1.0,182.0,13.0,400,TEXT) }
+    }
+    label(c,677.0+d,"Default file viewer","Open folders in Haven")
+    for i in 0..2 {
+        let x = 259.0+i.to_f32()*136.0
+        v.button(c,.Viewer(i==0),x,668.0+d,130.0,28.0,6.0,ACTIVE)
+        center(c,if i==0 { "Make Default…" } else { "Restore Finder" },x+65.0,682.0+d,120.0,12.0,400,TEXT)
+    }
+    v.tree.pop_clip()
+    c.restore()
+}
+
+fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Cache) needs { hemlock.ink.Graphics, haven_files.Darwin } {
+    let rail = s.prefs.sidebar_width
+    let visible = s.sidebar
+    let chrome = haven_views.chrome(v.width,visible,rail,s.tabs.len().to_u32(),s.active.to_u32(),s.strip_view,s.strip_offset,s.reveal)
+    s.strip_offset = chrome.offset
+    s.strip_view = chrome.viewport
+    s.reveal = false
+    let left = if visible { rail+5.0 } else { 7.0f32 }
+    let width = v.width-left-7.0
+    let bottom = v.height-33.0
+    let home = s.tabs[s.active].path.is_empty()
+    let mode = s.tabs[s.active].view
+    let plan = haven_views.panel(mode,home,false,s.prefs.preview_visible,s.order.is_empty(),s.loading,!s.tabs[s.active].filter.is_empty(),!s.listing.error.is_empty())
+    let pw = std.num.min(s.prefs.preview_width,width-270.0)
+    let room = if plan.preview==1 { width-pw-plan.splitter } else if mode==3 { 230.0f32 } else { width }
+    s.grid_cols = haven_views.grid_columns(room,10.0,s.prefs.grid_icon_size+48.0).to_u32()
+    s.rows_height = bottom - if mode == 1 { 119.0 } else { 91.0 }
+    let limit = s.max_scroll()
+    if !home { s.tabs[s.active].offset = std.num.clamp(s.tabs[s.active].offset,0.0f32,limit) }
+    if visible { sidebar(s,mut v,c,rail) }
+    panel(c,left-1.0,6.0,width+2.0,v.height-12.0,10.0,CARD,0xffffff14)
+    strip(s,mut v,c,chrome,left)
+    toolbar(s,mut v,c,left,chrome.filter_width)
+    v.hit(.Clear,left,91.0,width,bottom-91.0)
+    v.scroll(1,left,91.0,width,bottom-91.0)
+    if home { start_page(s,mut v,c,icons,left+28.0,bottom) }
+    else if mode == 3 { columns(mut s,mut v,c,icons,left,width,bottom) }
+    else {
+        if mode == 2 { grid(s,mut v,c,icons,left,room,bottom) }
+        else { files_list(s,mut v,c,icons,left,room,bottom,false) }
+        if plan.placeholder != 0 {
+            let why = match plan.placeholder {
+                4 => s.listing.error.clone()
+                3 => "No matches"
+                _ => "This folder is empty"
+            }
+            empty(c,left+room*0.5,(bottom+119.0)*0.5,room,"folder",why)
+        }
+        if plan.preview == 1 {
+            let rule = left+room
+            c.fill(rule+2.0,91.0,1.0,bottom-91.0,0.0,RULE)
+            v.hit(.SplitPreview,rule,91.0,5.0,bottom-91.0)
+            preview(s,mut v,c,icons,rule+5.0,pw,bottom)
+        }
+    }
+    status(s,v,c,left,bottom)
+    overlays(s,mut v,c,left)
+}

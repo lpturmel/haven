@@ -1,0 +1,188 @@
+namespace haven_files
+
+priv const UTF8: u32 = 0x08000100
+
+priv fn cf_text(value: u64) -> str needs { Darwin } {
+    if value == 0 || Darwin.kind(value) != Darwin.string_kind() { return "" }
+    let bytes = [0u8; 4096]
+    if !Darwin.utf8(value, mut bytes, UTF8) { return "" }
+    c_text(bytes, 0, 4096)
+}
+
+priv fn tag_color(index: str) -> str {
+    match index {
+        "1" => "Gray"
+        "2" => "Green"
+        "3" => "Purple"
+        "4" => "Blue"
+        "5" => "Yellow"
+        "6" => "Red"
+        "7" => "Orange"
+        _ => "None"
+    }
+}
+
+priv fn color_index(color: str) -> u8 {
+    match color {
+        "Gray" => 1
+        "Green" => 2
+        "Purple" => 3
+        "Blue" => 4
+        "Yellow" => 5
+        "Red" => 6
+        "Orange" => 7
+        _ => 0
+    }
+}
+
+priv fn parse_tags(data: [u8]) -> Vec<Tag> needs { Darwin } {
+    let payload = Darwin.cf_data(0, data)
+    if payload == 0 { return [] }
+    defer Darwin.release(payload)
+    let list = Darwin.parse(0, payload, 0, 0, 0)
+    if list == 0 { return [] }
+    defer Darwin.release(list)
+    if Darwin.kind(list) != Darwin.array_kind() { return [] }
+    let out: Vec<Tag> = []
+    for i in 0..Darwin.count(list) {
+        let name = cf_text(Darwin.item(list, i))
+        if name.is_empty() { continue }
+        if name.contains("\n") {
+            let at = std.text.rfind(name, "\n") ?? 0u64
+            let color = tag_color(name[at+1..name.len()].trim())
+            out.push(Tag { name: name[0..at].clone(), color: move color })
+        } else { out.push(Tag { name: move name }) }
+    }
+    move out
+}
+
+/// Finder stores the tag names and color indices as a binary property list.
+/// XATTR_NOFOLLOW keeps the attribute on the selected item, including links.
+pub fn read_tags(path: str) -> Vec<Tag> needs { Darwin } { read_tag_bytes(path) }
+
+priv fn read_tag_bytes(path: [u8]) -> Vec<Tag> needs { Darwin } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_bytes(path) ?? { return [] }
+        let data = [0u8; 512]
+        let count = Darwin.xattr(p, c"com.apple.metadata:_kMDItemUserTags", mut data, 0, 1) catch {
+            std.os.Errno { code } => {
+                if code != 34 { return [] }
+                let large = Vec.zeroed_u8(65536)
+                let len = Darwin.xattr(p, c"com.apple.metadata:_kMDItemUserTags", mut large, 0, 1) ?? { return [] }
+                return parse_tags(large.view_of()[0..len.to_u64()])
+            }
+        }
+        parse_tags(data[0..count.to_u64()])
+    }
+}
+
+priv fn release_items(items: [u64]) needs { Darwin } { for item in items { Darwin.release(item) } }
+
+priv fn encode_tags(tags: [Tag]) -> u64 needs { Darwin } {
+    let items = Vec.with_capacity<u64>(tags.len())
+    defer release_items(items)
+    for tag in tags {
+        if tag.name.trim().is_empty() || tag.name.contains("\n") { return 0 }
+        let value = Darwin.cf_string(0, "${tag.name}\n${color_index(tag.color)}", UTF8, false)
+        if value == 0 { return 0 }
+        items.push(value)
+    }
+    let array = Darwin.array(0, items, 0)
+    if array == 0 { return 0 }
+    defer Darwin.release(array)
+    Darwin.encode(0, array, 200, 0, 0)
+}
+
+pub fn write_tags(path: str, tags: [Tag]) -> bool needs { Darwin } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path) ?? { return false }
+        if tags.len() == 0 {
+            let removed = Darwin.remove_attr(p, c"com.apple.metadata:_kMDItemUserTags", 1) catch {
+                std.os.Errno { code } => { return code == 93 }
+            }
+            return removed == 0
+        }
+        let bytes = encode_tags(tags)
+        if bytes == 0 { return false }
+        defer Darwin.release(bytes)
+        let code = Darwin.set_attr(p, c"com.apple.metadata:_kMDItemUserTags",
+            Darwin.data_ptr(bytes), Darwin.data_size(bytes), 0, 1) ?? -1
+        code == 0
+    }
+}
+
+test "Finder tags preserve Unicode names, color indices and removal" {
+    provide { std.sys.Host, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let file = join(dir.path(), "x")
+        std.sys.write_text(file, "tagged") ?? { assert false }
+        assert read_tags(file).is_empty()
+        let tags = [Tag { name: "Équipe", color: "Yellow" }, Tag { name: "Other" }]
+        assert write_tags(file, tags)
+        let found = read_tags(file)
+        assert found.len() == 2 && found[0].name == "Équipe"
+        assert found[0].color == "Yellow" && found[1].color == "None"
+        assert write_tags(file, [])
+        assert read_tags(file).is_empty()
+        assert write_tags(file, [])
+    }
+}
+
+/// Pass the worker a compact snapshot of the original names. Do not perform
+/// a second enumeration, sort or stat pass. A single getxattr per entry
+/// handles untagged files and the usual small property list.
+priv fn packed_paths(entries: [Entry]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(entries.len() * 48)
+    for entry in entries {
+        bytes.push_str(entry.path)
+        bytes.push_byte(0)
+    }
+    bytes.into_vec()
+}
+
+priv fn deferred_tags(id: u64, packed: [u8], latest: std.sync.Atomic<u64>) -> Reply needs { Darwin } {
+    let found: Map<str, Vec<Tag>> = Map.new()
+    let first = 0u64
+    for i in 0..packed.len() {
+        if packed[i] != 0 { continue }
+        if latest.load(.Acquire) != id { return .Unchanged }
+        let tags = read_tag_bytes(packed[first..i])
+        if !tags.is_empty() {
+            let path = std.text.from_utf8_slice(packed[first..i]) ?? ""
+            found.insert(move path, move tags)
+        }
+        first = i + 1
+    }
+    if found.len() == 0 { return .Unchanged }
+    .TagRows { id, tags: move found }
+}
+
+pub fn apply_tag_rows(mut listing: Listing, move tags: Map<str, Vec<Tag>>) {
+    for entry in mut listing.entries {
+        if tags.remove(entry.path) is .Some(values) { entry.tags = move values }
+        if tags.len() == 0 { break }
+    }
+}
+
+test "deferred tags skip stale results and bind by path after reordering" {
+    provide { std.sys.Host, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let a = join(dir.path(), "first")
+        let b = join(dir.path(), "second")
+        std.sys.write_text(a, "one") ?? { assert false }
+        std.sys.write_text(b, "two") ?? { assert false }
+        assert write_tags(a, [Tag { name: "Sample", color: "Green" }])
+        let listing = Listing { entries: [Entry { path: a.clone() }, Entry { path: b.clone() }] }
+        let bytes = packed_paths(listing.entries)
+        let latest = std.sync.Atomic.new<u64>(2)
+        assert deferred_tags(1, bytes, latest) is .Unchanged
+        let .TagRows { id, tags } = deferred_tags(2, bytes, latest) else { assert false; return }
+        assert id == 2 && tags.len() == 1
+        listing.entries.swap(0, 1)
+        apply_tag_rows(mut listing, move tags)
+        assert listing.entries[0].tags.is_empty()
+        assert listing.entries[1].tags[0].color == "Green"
+    }
+}

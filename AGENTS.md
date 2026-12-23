@@ -1,6 +1,6 @@
 # Haven — agent guide
 
-Haven is a macOS file manager written in Rust and Blood using [Hemlock](https://github.com/lpturmel/hemlock) and a GPUI-derived macOS host. It is meant to replace Finder.
+Haven is a macOS file manager written in Blood using [Hemlock](https://github.com/lpturmel/hemlock). It is meant to replace Finder.
 The design plan lives in `docs/PLAN.md`.
 
 ## Autonomy
@@ -17,35 +17,33 @@ Don't stop to ask "should I continue?" or "ok to merge?". Decide, act, and repor
 - never change system settings such as the default file viewer on the owner's machine.
 
 ## Layout
-- `crates/haven-core`: filesystem logic. It has no gpui dependency, covering listing, sorting, path resolution, tags, volumes, recents, file operations, fuzzy find, watching and persisted state.
-- `crates/haven-highlight`: tree-sitter syntax highlighting for the preview pane.
-- `crates/haven-macos`: objc2 / AppKit glue for file icons, trash and default-viewer registration.
-- `crates/haven`: the app (binary `haven`). `ui/` contains Blood view plans. `build.rs` uses Blood 0.0.19 to build them. Run `blood check && blood test` in that directory for view changes.
+- `files/` owns directory snapshots, projections, background jobs, file operations, tags, highlighting and persisted state. Keep this package independent of rendering.
+- `plans/` contains display-independent view geometry.
+- `app/` owns workspace state, command dispatch, rendering and window lifetimes.
+- `hemlock.rev` pins the shared library. `scripts/deps.sh` materializes its three Blood packages under `target/hemlock`. Change the library in its own repository, then bump the pin.
 - `scripts/bundle-macos.sh`: builds `target/bundle/Haven.app`.
 - `scripts/visual-check.sh`: bundles, launches and screenshots the app per view and per scenario in `scripts/visual-scenarios/*.json` (format in `scripts/visual-scenario.py`), and checks sidebar legibility (tier 3). A UI change adds a scenario for what it changes, so later runs keep capturing it.
 - `factory/`: the software factory (`/factory`). For jobs on the `ui` surface its gate runs `factory/visual.sh` (the visual check on the job's branch) and the ui-reviewer judges the captures.
-- `scripts/text-render-compare.swift`: offscreen comparison of stock gpui, Haven (font smoothing) and AppKit text, with a softness metric.
-- `vendor/gpui`: the local `haven-ui` host derived from GPUI 0.2.2. It depends on Hemlock at a fixed Git revision and is excluded from the workspace. Read `vendor/gpui/HAVEN_PATCHES.md` before touching or upgrading it.
+- `scripts/hemlock-compare.swift` compares two signed builds using isolated data and unmasked window captures.
 - `.claude/skills/verify`: the `/verify` skill. It covers 3-tier validation plus per-feature runbooks (eject, drag and drop, settings, fonts, hover and layout).
 
 ## Rules
-- Never do filesystem work on the UI thread. Use `cx.spawn` plus `cx.background_executor().spawn`.
-- Every list is virtualized with `uniform_list`.
-- Keep `haven-core` free of gpui so it stays unit-testable.
-- Run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` before every commit.
-- Performance budgets live in `crates/*/tests/perf.rs`, which are `#[ignore]`d. Run them with `cargo test --release -p <crate> --test perf -- --ignored`.
+- Never do filesystem work on the UI thread. Queue it via `haven_files.Jobs` or the Hemlock image cache. Check generations before applying background results.
+- Virtualize long lists with `hemlock.visible_rows`.
+- Run `factory/checks.sh` before committing. It checks, lints, tests and builds the release with Blood.
+- Measure listing, projection and highlighting budgets with `scripts/blood.sh run --release haven_file_perf.main`.
 - To take screenshots, bundle the app first (`PROFILE=debug scripts/bundle-macos.sh`, then `open target/bundle/Haven.app`). The bundle id is `dev.haven.app`. The bare binary does not appear in the app list that screenshot tools use.
 - Every build shares the bundle id, and the owner may have an installed copy running from `/Applications`. Never quit by bundle id (`quit app id "dev.haven.app"`), because that hits whichever instance came first. Stop your own instance by pid. `scripts/visual-check.sh` handles this already: it finds, captures and quits its instance by this checkout's bundle path and pid, so it runs fine next to other Havens. Screen-control tools (computer-use) are different: they also attach to the first `dev.haven.app` instance, which may be the owner's copy or a stale build. Before driving the app by hand, check `pgrep -fl MacOS/haven` and confirm which window you are acting on. Launch with `open -n --env HAVEN_STATE_DIR=$(mktemp -d) target/bundle/Haven.app --args <folder>` so the validation never touches the real state in `~/Library/Application Support/Haven`.
 - Dev env vars: `HAVEN_STATE_DIR` (isolated state), `HAVEN_DISPLAY=<n>` (open on the n-th display, e.g. a secondary screen while the main one is busy), `HAVEN_WINDOW_SIZE=<w>x<h>` (initial size, e.g. `900x560` for the narrow List view), `HAVEN_FONT_SMOOTHING=0|1` (overrides Settings, for before/after captures), and `HAVEN_OPEN_SETTINGS=1` (opens the Settings window at launch, on the `HAVEN_DISPLAY` screen, so it can be captured without keystrokes), `HAVEN_HIDE_SIDEBAR=1` (opens the window with the sidebar hidden, as after View ▸ Toggle Sidebar), and `HAVEN_CAPTURE=1` (unattended captures: the app never activates itself, and its window floats above other apps on every Space without taking focus or clicks; `scripts/visual-check.sh` sets it with `VISUAL_WINDOW_ONLY=1`). Add `open -g` so a validation launch doesn't steal focus from whatever the owner is doing.
-- `haven_core::volumes::eject` must only ever receive a real mount point: `diskutil` resolves any path to the whole disk that holds it.
-- Files dragged out of the window are handed to AppKit as a native drag (`crates/haven/src/native_drag.rs`). Inside the window, drops go through `views::file_drop_target`, which accepts both `DraggedFiles` and `ExternalPaths`. Use it for any new drop target.
-- The sidebar's frosted look comes from a native `NSVisualEffectView` (`.sidebar` material) installed behind gpui's content (`haven_macos::install_sidebar_material`). Don't switch back to gpui's `WindowBackgroundAppearance::Blurred`: on current macOS it only tints, so whatever is behind the window shows through sharp.
+- `the Eject job` must only ever receive a real mount point: `diskutil` resolves any path to the whole disk that holds it.
+- Hemlock Native handles the drag source and receives file URLs. Route drops through the same destination and operation checks as menu and keyboard commands.
+- Preserve the native sidebar material behind the translucent layer and keep the main card opaque.
 
 ## Workflow: PRs and 3-tier validation
 1. Work on a feature branch and open a PR against `main`.
 2. **After creating a PR, start a fresh session (with no context from the authoring session) to validate the feature.** The validator follows the `/verify` skill (`.claude/skills/verify/SKILL.md`), runs all three tiers and posts the results as a PR comment. When a PR bundles several features, start one validation session per feature so each gets an unanchored look:
-   1. **Unit tests:** `cargo test --workspace`. The PR must add or extend tests for the logic it changes, mostly in `haven-core`.
-   2. **Integration tests:** Haven view tests using haven-ui `test-support` / `TestAppContext` for the view state it touches (navigation, selection, path bar, and so on), plus `cargo build --release`.
+   1. **Unit tests:** `scripts/blood.sh test`. The PR must add or extend tests for the logic it changes, mostly in `files/`.
+   2. **Integration tests:** Haven view tests using Hemlock elements and event injection for the view state it touches (navigation, selection, path bar, and so on), plus `scripts/bundle-macos.sh`.
    3. **Visual validation:**
       - Run `scripts/visual-check.sh`. It must exit 0. Other running Havens don't need to be quit. It captures `target/visual/{start,list,grid,columns}.png` composited over the real desktop, plus one capture per scenario file and a `.window.png` of each window alone. It fails if the sidebar is too bright for its text. If another app covers Haven during a capture, the composite is skipped rather than recording someone else's screen. Look at every capture, and never publish one that shows other apps.
       - Then drive the app by hand (keyboard input needs Haven to be the key window, so a screen-control agent needs full-screen control) through the feature and this regression checklist:

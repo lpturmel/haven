@@ -1,0 +1,6 @@
+{
+  "description": "Opening a file selects it inside its directory. In Columns the selected document should be highlighted and its text preview should fit inside the content card.",
+  "view": "Columns",
+  "size": "900x560",
+  "args": ["$FIXTURE/docs/notes.md"]
+}

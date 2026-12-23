@@ -1,0 +1,221 @@
+namespace haven
+
+fn order_key(i:u64) -> str { ["Name","Modified","Size","Kind","Created"][i].clone() }
+
+fn headings(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, left:f32, width:f32, plan:haven_views.ListLayout) needs { hemlock.ink.Graphics } {
+    let sort = s.tabs[s.active].sort
+    let widths = [width - 20.0 - plan.date - plan.size - plan.kind,plan.date,plan.size,plan.kind]
+    let x = left+10.0
+    for i in 0..4 {
+        let w = widths[i]
+        if w == 0.0 { continue }
+        let rank = sort.rank(order_key(i))
+        let label = ["Name","Date Modified","Size","Kind"][i]
+        let fg = if rank.is_some() { TEXT } else { FAINT }
+        v.button(c,.Order(i),x,91.0,w,27.0,4.0,0)
+        let start = if i == 2 { x+w-6.0-c.measure(label,12.0,500)-if rank.is_some() { 15.0 } else { 0.0 } } else { x+6.0 }
+        c.text(label,start.round(),105.0,w-12.0,12.0,500,fg)
+        if rank is .Some(pair) {
+            let pos = start+c.measure(label,12.0,500)+4.0
+            glyph(c,if pair.1 { "chevron-down" } else { "chevron-up" },pos.round(),104.0,11,BLUE)
+            if sort.keys.len() > 1 { c.text("${pair.0}",pos+14.0,105.0,18.0,9.0,500,BLUE) }
+        }
+        x += w
+    }
+    c.fill(left,118.0,width,1.0,0.0,RULE)
+}
+
+fn item_icon(icons:hemlock.ink.Cache, c:hemlock.ink.Canvas, file:haven_files.Entry, x:f32, y:f32, side:f32) needs { hemlock.ink.Graphics } {
+    if file.is_navigable() { icons.type_icon(c,"public.folder",x,y,side) }
+    else if file.is_package || file.is_symlink { icons.icon(c,file.path,x,y,side) }
+    else { icons.type_icon(c,file.ext,x,y,side) }
+}
+
+fn files_list(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.Cache, left:f32, width:f32, bottom:f32, columns:bool) needs { hemlock.ink.Graphics, haven_files.Darwin } {
+    let t = s.tabs[s.active]
+    let layout = haven_views.list_layout(width)
+    let stride = if columns { 24.0f32 } else { layout.row }
+    let top = if columns { 91.0f32 } else { 119.0f32 }
+    let origin = top + if columns { 8.0f32 } else { 8.0f32 } - t.offset
+    if columns { c.fill(left+width-1.0,91.0,1.0,bottom-91.0,0.0,RULE) }
+    else { headings(s,mut v,c,left,width,layout) }
+    c.clip(left,top,width,bottom-top)
+    v.tree.push_clip(hemlock.Rect.xywh(left,top,width,bottom-top))
+    let span = hemlock.visible_rows(s.count(),top-origin,bottom-top,stride,0)
+    let stop = left+width-11.0
+    let kind = stop-layout.kind
+    let size = kind-layout.size
+    let date = size-layout.date
+    let now = haven_files.now()
+    for i in span.first.to_u64()..span.end.to_u64() {
+        let pos = i.to_u32()
+        let entry = s.listing.entries[s.order[i].to_u64()]
+        let y = origin+i.to_f32()*stride
+        let cy = y+stride*0.5
+        let chosen = t.selected.has(pos)
+        v.button(c,.File(pos),left+6.0,y,width-12.0,stride,6.0,if chosen { SEL } else { 0 })
+        if t.selected.cursor == .Some(pos) && !chosen { c.border(left+6.0,y,width-12.0,stride,6.0,1.0,SEL) }
+        let fg = if entry.hidden { 0xececf18c } else { TEXT }
+        if columns {
+            item_icon(icons,c,entry,left+14.0,y+4.0,16.0)
+            c.text(entry.name,left+38.0,cy,width-if entry.is_navigable() { 73.0 } else { 53.0 },13.0,400,fg)
+            if entry.is_navigable() { glyph(c,"chevron-right",left+203.0,cy,12,FAINT) }
+        } else {
+            item_icon(icons,c,entry,left+17.0,y+4.0,18.0)
+            let end = date - 6.0
+            for tag in entry.tags {
+                end -= 8.0
+                c.fill(end,cy-4.0,8.0,8.0,4.0,tag_color(tag.color))
+                end -= 8.0
+            }
+            if entry.is_symlink { end -= 19.0; glyph(c,"link",end+8.0,cy,11,FAINT) }
+            c.text(entry.name,left+43.0,cy,end-left-43.0,13.0,400,fg)
+            if layout.date > 0.0 { c.text(haven_files.date_at(entry.modified,now),date+6.0,cy,138.0,13.0,400,MUTED) }
+            if layout.size > 0.0 {
+                let label = if entry.is_dir { if s.sizes.lookup(entry.path) is .Some(bytes) { haven_files.size(bytes) } else { "--" } } else { haven_files.size(entry.size) }
+                right(c,label,kind-6.0,cy,66.0,13.0,400,MUTED)
+            }
+            if layout.kind > 0.0 { c.text(haven_files.kind_label(entry),kind+6.0,cy,108.0,13.0,400,MUTED) }
+        }
+    }
+    v.tree.pop_clip()
+    c.restore()
+}
+
+fn wrap(c:hemlock.ink.Canvas, name:str, width:f32) -> (str,str) needs { hemlock.ink.Graphics } {
+    if c.measure(name,12.0,400) <= width { return (name.clone(),"") }
+    let i = 0u64
+    let word = 0u64
+    for j in 1..=name.len() {
+        if !name.is_char_boundary(j) { continue }
+        if name.byte(j-1)==32 { word = j }
+        if c.measure(name[0..j].clone(),12.0,400)>width { break }
+        i = j
+    }
+    if word > 0 { i = word }
+    let first = name[0..i].trim()
+    let rest = name[i..name.len()].trim()
+    if c.measure(rest,12.0,400) <= width { return (move first,move rest) }
+    let ellipsis = c.measure("…",12.0,400)
+    let last = 0u64
+    for j in 1..=rest.len() {
+        if !rest.is_char_boundary(j) { continue }
+        if c.measure(rest[0..j].clone(),12.0,400)+ellipsis > width { break }
+        last = j
+    }
+    let second = rest[0..last].trim()
+    second.push("…")
+    (move first,move second)
+}
+
+fn grid(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.Cache, left:f32, width:f32, bottom:f32) needs { hemlock.ink.Graphics } {
+    let t = s.tabs[s.active]
+    let side = s.prefs.grid_icon_size
+    let layout = haven_views.grid_layout(s.order.len(),s.grid_cols.to_u64(),side)
+    let origin = 99.0 - t.offset
+    let span = hemlock.visible_rows(layout.rows.to_u32(),91.0-origin,bottom-91.0,layout.tile_height,0)
+    c.clip(left,91.0,width,bottom-91.0)
+    v.tree.push_clip(hemlock.Rect.xywh(left,91.0,width,bottom-91.0))
+    let end = std.num.min(span.end.to_u64()*layout.columns,s.order.len())
+    for i in (span.first.to_u64()*layout.columns)..end {
+        let file = s.listing.entries[s.order[i].to_u64()]
+        let x = left+10.0+(i%layout.columns).to_f32()*layout.tile_width
+        let y = origin+(i/layout.columns).to_f32()*layout.tile_height
+        v.button(c,.File(i.to_u32()),x,y,layout.tile_width,layout.tile_height,8.0,if t.selected.has(i.to_u32()) { SEL } else { 0 })
+        if haven_files.is_image_ext(file.ext) { icons.rounded_image(c,file.path,x+24.0,y+14.0,side,side,4.0) }
+        else { item_icon(icons,c,file,x+24.0,y+14.0,side) }
+        let count = std.num.min(3u64,file.tags.len())
+        let cy = y+side+26.0
+        let mid = x+layout.tile_width*0.5+count.to_f32()*5.5
+        let w = layout.labels[count]
+        let lines = wrap(c,file.name,w)
+        for j in 0..count {
+            c.fill(x+6.0+11.0*j.to_f32(),cy-3.0,7.0,7.0,3.5,tag_color(file.tags[j].color))
+        }
+        // A wrapped text block is centered as one element. Both lines share its origin.
+        let block = std.num.max(c.measure(lines.0,12.0,400),c.measure(lines.1,12.0,400))
+        let start = (mid-block.ceil()*0.5).round()
+        if lines.1.is_empty() { center(c,lines.0,mid,cy,w+1.0,12.0,400,TEXT) }
+        else { c.text(lines.0,start+((block.ceil()-c.measure(lines.0,12.0,400))*0.5).round(),cy,w+1.0,12.0,400,TEXT) }
+        c.text(lines.1,start,cy+15.0,w+1.0,12.0,400,TEXT)
+    }
+    v.tree.pop_clip()
+    c.restore()
+}
+
+fn empty(c:hemlock.ink.Canvas, x:f32, y:f32, w:f32, icon:str, title:str) needs { hemlock.ink.Graphics } {
+    glyph(c,icon,x-14.0,y-16.0,28,FAINT)
+    center(c,title,x,y+19.0,w-12.0,13.0,400,FAINT)
+}
+
+fn preview(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.Cache, left:f32, width:f32, bottom:f32) needs { hemlock.ink.Graphics } {
+    let mid = left+width*0.5
+    let y = (bottom+91.0)*0.5
+    let t = s.tabs[s.active]
+    v.scroll(4,left,91.0,width,bottom-91.0)
+    c.clip(left,91.0,width,bottom-91.0)
+    if t.selected.count == 0 {
+        if t.view != 3 { empty(c,mid,y,width,"eye","Select an item to preview") }
+    } else if t.selected.count > 1 {
+        empty(c,mid,y,width,"file","${t.selected.count} items selected")
+    } else if t.selected.cursor is .Some(row) && row.to_u64() < s.order.len() {
+        let item = s.listing.entries[s.order[row.to_u64()].to_u64()]
+        let p = s.preview
+        if p.kind == "Image" { icons.rounded_image(c,item.path,left+16.0,111.0,width-32.0,224.0,6.0) }
+        else if p.kind == "Text" {
+            c.fill(left+12.0,105.0,width-24.0,bottom-205.0,6.0,0x18181bff)
+            let span = hemlock.visible_rows(p.lines.len().to_u32(),s.preview_offset,bottom-219.0,17.0,0)
+            c.clip(left+12.0,107.0,width-24.0,bottom-209.0)
+            for i in span.first.to_u64()..span.end.to_u64() {
+                let cy = 123.0+i.to_f32()*17.0-s.preview_offset
+                right(c,"${i+1}",left+44.0,cy,30.0,11.0,0,FAINT)
+                code_line(c,p.lines[i],p.language,left+54.0,cy,width-72.0)
+            }
+            c.restore()
+        } else { item_icon(icons,c,item,mid-64.0,138.0,128.0) }
+        let dy = if p.kind=="Text" { bottom-73.0 } else if p.kind=="Image" { 364.0f32 } else { 295.0f32 }
+        center(c,item.name,mid,dy,width-24.0,15.0,600,TEXT)
+        let meta = if item.is_dir { "${p.count} items" } else { "${haven_files.kind_label(item)} · ${haven_files.size(item.size)}" }
+        center(c,meta,mid,dy+25.0,width-24.0,12.0,400,MUTED)
+    }
+    c.restore()
+}
+
+fn status(s:Workspace, v:Surface, c:hemlock.ink.Canvas, left:f32, bottom:f32) needs { hemlock.ink.Graphics } {
+    let t = s.tabs[s.active]
+    let n = s.order.len()
+    let amount = t.selected.count
+    let title = if t.path.is_empty() { "Home" } else if amount > 0 {
+        "$amount of $n selected · ${haven_files.size(s.selection_bytes)}"
+    } else if n == 1 { "1 item" } else { "$n items" }
+    c.fill(left,bottom,v.width-left-7.0,1.0,0.0,RULE)
+    let cy = bottom + 14.0
+    c.text(title,left+14.0,cy,310.0,11.0,400,FAINT)
+    if s.loading { c.text("Loading…",left+90.0,cy,100.0,11.0,400,FAINT) }
+    if !t.filter.is_empty() { c.text("filtered by “${t.filter}”",left+c.measure(title,11.0,400)+24.0,cy,180.0,11.0,400,BLUE) }
+    if s.prefs.show_hidden { right(c,"hidden files",v.width-160.0,cy,120.0,11.0,400,FAINT) }
+    if !t.path.is_empty() && s.listing.available > 0 {
+        right(c,"${haven_files.size(s.listing.available)} available",v.width-21.0,cy,190.0,11.0,400,FAINT)
+    }
+}
+
+fn code_line(c:hemlock.ink.Canvas,line:str,language:str,x:f32,y:f32,width:f32) needs { hemlock.ink.Graphics } {
+    let limit = line.floor_char_boundary(std.num.min(line.len(),1024u64))
+    let text = line[0..limit].clone()
+    let previous = 0u64
+    let cursor = x
+    let end = x+width
+    for token in haven_files.highlight(text,language) {
+        if cursor>=end { return }
+        if previous<token.first {
+            let gap=text[previous..token.first].clone()
+            c.text(gap,cursor,y,end-cursor,12.0,0,TEXT)
+            cursor+=c.measure(gap,12.0,0)
+        }
+        let value=text[token.first..token.end].clone()
+        c.text(value,cursor,y,end-cursor,12.0,0,token.color)
+        cursor+=c.measure(value,12.0,0)
+        previous=token.end
+    }
+    if cursor<end { c.text(text[previous..limit].clone(),cursor,y,end-cursor,12.0,0,TEXT) }
+}

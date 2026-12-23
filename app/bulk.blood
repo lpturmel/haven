@@ -1,0 +1,178 @@
+namespace haven
+
+@derive(Copy, Eq)
+enum BulkControl {
+    Panel
+    Field(u64)
+    Regex
+    Number
+    Case
+    Extension
+    Cancel
+    Apply
+}
+
+struct BulkDialog {
+    paths: Vec<str> = []
+    spec: haven_files.BulkRename = haven_files.BulkRename {}
+    preview: haven_files.RenamePreview = haven_files.RenamePreview {}
+    index: u64 = 0
+    waiting: u64 = 0
+    commit: u64 = 0
+    scroll: f32 = 0.0
+    changed: bool = false
+}
+
+fn BulkDialog.scroll_limit(b: BulkDialog) -> f32 {
+    std.num.max(0.0f32, std.num.min(b.paths.len(), 200).to_f32() * 19.0 - 204.0)
+}
+
+fn BulkDialog.ready(b: BulkDialog) -> bool {
+    b.changed && b.waiting == 0 && b.commit == 0 && b.preview.error.is_empty()
+}
+
+// Snapshot the selection once per dialog. Coalesce edits during a scan,
+// so at most one copy of a large selection waits for the preview worker.
+fn Workspace.preview_bulk(mut s: Workspace, jobs: haven_files.Jobs) {
+    s.bulk_id += 1
+    s.dirty = true
+    s.bulk.preview.error = ""
+    if s.bulk.waiting != 0 { return }
+    s.bulk.waiting = s.bulk_id
+    jobs.submit(.PreviewRename { id: s.bulk_id, paths: s.bulk.paths.clone(), spec: s.bulk.spec.clone() })
+}
+
+fn Workspace.receive_bulk(mut s: Workspace, jobs: haven_files.Jobs, id: u64, move preview: haven_files.RenamePreview) {
+    if s.field != .Bulk || id != s.bulk.waiting { return }
+    s.bulk.waiting = 0
+    if id != s.bulk_id { s.preview_bulk(jobs); return }
+    s.bulk.changed = false
+    if preview.names.len() == s.bulk.paths.len() {
+        for i in 0..preview.names.len() {
+            if preview.names[i] != haven_files.basename(s.bulk.paths[i]) {
+                s.bulk.changed = true
+                break
+            }
+        }
+    }
+    s.bulk.preview = move preview
+    s.dirty = true
+}
+
+fn Workspace.edited_bulk(mut s: Workspace, jobs: haven_files.Jobs) {
+    match s.bulk.index {
+        0 => s.bulk.spec.find = s.editor.text.clone()
+        1 => s.bulk.spec.replace = s.editor.text.clone()
+        2 => s.bulk.spec.prefix = s.editor.text.clone()
+        _ => s.bulk.spec.suffix = s.editor.text.clone()
+    }
+    s.preview_bulk(jobs)
+}
+
+fn BulkDialog.value(b: BulkDialog, index: u64) -> str {
+    match index {
+        0 => b.spec.find.clone()
+        1 => b.spec.replace.clone()
+        2 => b.spec.prefix.clone()
+        _ => b.spec.suffix.clone()
+    }
+}
+
+fn Workspace.bulk_option(mut s: Workspace, jobs: haven_files.Jobs, control: BulkControl) {
+    if s.field != .Bulk || s.bulk.commit != 0 { return }
+    match control {
+        .Field(i) => {
+            s.bulk.index = i
+            s.editor = hemlock.Editor.new(s.bulk.value(i))
+            s.editor.all()
+            s.dirty = true
+            return
+        }
+        .Regex => s.bulk.spec.regex = !s.bulk.spec.regex
+        .Number => s.bulk.spec.number_from = if s.bulk.spec.number_from.is_some() { .None } else { .Some(1) }
+        .Case => s.bulk.spec.case = match s.bulk.spec.case { .Keep => .Lower, .Lower => .Upper, .Upper => .Keep }
+        .Extension => s.bulk.spec.keep_extension = !s.bulk.spec.keep_extension
+        .Cancel => { s.dismiss(jobs); return }
+        .Apply => { s.apply_bulk(jobs); return }
+        .Panel => { return }
+    }
+    s.preview_bulk(jobs)
+}
+
+fn Workspace.apply_bulk(mut s: Workspace, jobs: haven_files.Jobs) {
+    if !s.bulk.ready() { return }
+    // Submit exactly the reviewed names. The mutation queue validates them
+    // against disk again before touching any selected item.
+    s.change(jobs, .Bulk { paths: s.bulk.paths.clone(), names: s.bulk.preview.names.clone() })
+    s.bulk.commit = s.command_id
+    s.dirty = true
+}
+
+fn bulk_dialog(s: Workspace, mut v: Surface, c: hemlock.ink.Canvas) needs { hemlock.ink.Graphics } {
+    let b = s.bulk
+    let error = !b.preview.error.is_empty()
+    let count = std.num.min(b.paths.len(), 200)
+    let list_h = std.num.min(220.0f32, count.to_f32() * 19.0 + 16.0)
+    let x = ((v.width - 640.0) * 0.5).round()
+    let top = 90.0f32
+    let list_y = top + if error { 203.0f32 } else { 174.0f32 }
+    let bottom = list_y + list_h + 10.0
+    let h = bottom + 45.0 - top
+    c.fill(0.0, 0.0, v.width, v.height, 0.0, 0x00000073)
+    v.hit(.Idle, 0.0, 0.0, v.width, v.height)
+    c.panel(x, top, 640.0, h, 12.0, 0x2a2a30ff, 0xffffff14)
+    v.hit(.BulkOption(.Panel), x, top, 640.0, h)
+    c.text("Rename ${b.paths.len()} items", x + 17.0, top + 29.0, 606.0, 14.0, 600, TEXT)
+    for i in 0..4 {
+        let left = x + 17.0 + (i % 2).to_f32() * 307.0
+        let y = top + 50.0 + (i / 2).to_f32() * 44.0
+        let cy = y + 17.0
+        c.panel(left, y, 299.0, 34.0, 7.0, FIELD, if error && i == 0 { 0xff453aff } else { ACTIVE })
+        v.hit(.BulkOption(.Field(i)), left, y, 299.0, 34.0)
+        glyph(c, ["search", "pencil", "arrow-left", "arrow-right"][i], left + 11.0, cy, 15, FAINT)
+        let value = b.value(i)
+        if value.is_empty() {
+            c.text(["Find", "Replace with", "Prefix", "Suffix"][i], left + 34.0, cy, 254.0, 14.0, 400, FAINT)
+        }
+        if i == b.index { field_text(s, c, left + 34.0, cy, 254.0) }
+        else { c.text(value, left + 34.0, cy, 254.0, 14.0, 400, TEXT) }
+    }
+    let change = match b.spec.case { .Keep => "Case: keep", .Lower => "Case: lower", .Upper => "Case: UPPER" }
+    let labels = ["Regex", "Number 1, 2, 3…", move change, "Keep extension"]
+    let controls = [BulkControl.Regex, .Number, .Case, .Extension]
+    let active = [b.spec.regex, b.spec.number_from.is_some(), b.spec.case != .Keep, b.spec.keep_extension]
+    let left = x + 17.0
+    for i in 0..4 {
+        let w = c.measure(labels[i], 12.0, 400).ceil() + 16.0
+        v.button(c, .BulkOption(controls[i]), left, top + 138.0, w, 26.0, 6.0, if active[i] { SEL } else { HOVER })
+        c.text(labels[i], left + 8.0, top + 151.0, w - 16.0, 12.0, 400, TEXT)
+        left += w + 6.0
+    }
+    if error { c.text(b.preview.error, x + 17.0, top + 184.0, 606.0, 12.0, 400, 0xff453aff) }
+    c.panel(x + 17.0, list_y, 606.0, list_h, 6.0, FIELD, 0)
+    v.scroll(5, x + 17.0, list_y, 606.0, list_h)
+    c.clip(x + 17.0, list_y, 606.0, list_h)
+    let first = std.num.min(count, (b.scroll / 19.0).to_u64())
+    for i in first..std.num.min(first + 13, count) {
+        let cy = list_y + 18.0 + i.to_f32() * 19.0 - b.scroll.round()
+        let name = haven_files.basename(b.paths[i])
+        c.text(name, x + 25.0, cy, 281.0, 12.0, 400, MUTED)
+        glyph(c, "arrow-right", x + 314.0, cy - 4.0, 12, FAINT)
+        if i < b.preview.names.len() {
+            let next = b.preview.names[i]
+            c.text(next, x + 334.0, cy, 281.0, 12.0, 400, if name == next { MUTED } else { BLUE })
+        }
+    }
+    c.restore()
+    let hint = if b.commit != 0 { "Renaming…" } else if b.waiting != 0 { "Checking names…" } else { "Tab moves between fields · ↩ applies" }
+    c.text(hint, x + 17.0, bottom + 14.0, 410.0, 11.0, 400, FAINT)
+    let ok = c.measure("Rename", 13.0, 400).ceil() + 24.0
+    let cancel = c.measure("Cancel", 13.0, 400).ceil() + 26.0
+    let right = x + 623.0 - ok
+    let before = right - cancel - 8.0
+    c.panel(before, bottom, cancel, 28.0, 6.0, if v.hover == .BulkOption(.Cancel) { ACTIVE } else { POP }, ACTIVE)
+    v.hit(.BulkOption(.Cancel), before, bottom, cancel, 28.0)
+    c.text("Cancel", before + 13.0, bottom + 14.0, cancel - 26.0, 13.0, 400, TEXT)
+    v.button(c, .BulkOption(.Apply), right, bottom, ok, 28.0, 6.0, if b.ready() { 0x0a84ffff } else { SEL })
+    c.text("Rename", right + 12.0, bottom + 14.0, ok - 24.0, 13.0, 400, 0xffffffff)
+}

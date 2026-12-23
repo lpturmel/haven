@@ -61,7 +61,7 @@ SIDEBAR_MAX_LUMA="${SIDEBAR_MAX_LUMA:-0.12}"
 WINDOW_ONLY="${VISUAL_WINDOW_ONLY:-0}"
 OPEN_FLAGS=(-n)
 # HAVEN_CAPTURE=1: Haven never activates itself and floats its window above
-# other apps without taking focus or clicks, so gpui keeps drawing it.
+# other apps without taking focus or clicks, so Hemlock keeps drawing it.
 [[ "${WINDOW_ONLY}" == 1 ]] && OPEN_FLAGS=(-n -g --env HAVEN_CAPTURE=1)
 
 EXE="${APP}/Contents/MacOS/haven"
@@ -77,7 +77,7 @@ rm -f "${OUT_DIR}/captures.txt"
 
 FIXTURE="$(mktemp -d /tmp/haven-visual.XXXXXX)"
 mkdir -p "${FIXTURE}/src" "${FIXTURE}/docs" "${FIXTURE}/assets"
-cp "${ROOT_DIR}/crates/haven-core/src/sort.rs" "${FIXTURE}/src/sort.rs"
+cp "${ROOT_DIR}/files/sort.blood" "${FIXTURE}/src/sort.blood"
 printf '# Notes\n\nhello\n' >"${FIXTURE}/docs/notes.md"
 head -c 50000 /dev/urandom >"${FIXTURE}/big.bin"
 echo small >"${FIXTURE}/a.txt"

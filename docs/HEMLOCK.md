@@ -1,70 +1,64 @@
-# Haven on Hemlock
+# Native Haven
 
-Haven uses the [Hemlock](https://github.com/lpturmel/hemlock) Blood core through its native bindings. Cargo pins that dependency in `vendor/gpui/Cargo.toml`. The checkout builds without a sibling source tree. It needs Apple silicon macOS, Blood 0.0.19, Rust and the Xcode command line tools.
+Haven runs as a Blood executable. The application imports the three Hemlock packages at the commit in `hemlock.rev`. AppKit, CoreText, CoreGraphics, ImageIO and Metal are system frameworks. No external language shim or precompiled host is linked. The scripts under `scripts/` perform packaging and validation outside the application.
 
-## Where a frame runs
+- `hemlock.native` owns the window, event queue, pasteboard, menus and Metal command submission. Drawing takes place on a shared BGRA surface. The Metal blit presents the result. Glyph rasterization and compositing use the CPU.
+- `hemlock.ink` draws panels, vectors, native icons, thumbnails and shaped text. The cache bounds idle images and decodes on a worker. Visible surfaces and the operating system's caches are separate from that budget.
+- `hemlock` routes clipped hits, field edits and selection, and computes virtual row ranges.
+- `app/` implements the workspace, menus, file views, previews, overlays and settings. `plans/` computes responsive geometry.
+- `files/` performs batched metadata reads and natural sorting, maps filters to row indices and handles async file changes and undo. A separate scanner serves recursive requests. Syntax highlighting uses a lexical scanner.
 
-1. The Rust application owns files, selection by path and platform integration. A directory has one sorted collection. Filtering projects into it by index. Rows share it, and a drag freezes its selected paths when it starts. The columns view retains the ancestor chain and one adjacent folder preview.
-2. [Blood views](../crates/haven/ui) compute tab overflow, scrolling and spacers, collapsed breadcrumbs, adaptive list columns, grid metrics, and which panels or empty states to present. Cargo builds this package with its own runtime prefix. [The view bindings](../crates/haven/src/hemlock_views.rs) check C struct sizes. Hemlock supplies keyboard targets, selection ranges, virtual row ranges and pointer routing.
-3. Hemlock plans depths and stable GPU batches from clipped draw records. The host stores a single copy of each primitive. A frame replay follows the previous plan's slots back to the original payloads. The old bounds tree and merge iterator have been removed.
-4. [The host](../vendor/gpui/HAVEN_PATCHES.md) is still a substantial Rust fork of GPUI 0.2.2. It provides the element tree, Taffy, AppKit windows, CoreText shaping, Metal shaders, entities, actions and the test platform. Using these paths preserves Haven's text smoothing, vibrancy and drag handling. The application has not moved to Hemlock's standalone Blood desktop window API.
+## Signed release measurements
 
-The Mac renderer allocates path resources on demand. Grid and preview share full-resolution image decodes with up to four in flight. The cache evicts idle data against a soft 128 MiB and 512-entry budget. Visible frames can exceed it. The separate native thumbnail cache tracks 192 MiB. Neither budget caps total application memory.
+The signed arm64 executable shrank from **26,353,792 to 1,445,936 bytes** (94.5%). These are executable sizes, excluding the app icon, bundle metadata and compression. The reference is [Haven at 6d77a7f](https://github.com/lpturmel/haven/commit/6d77a7f3cca5d2e2c3fa5c3d838d630aec260f73), the previous hybrid build. The new build uses [Haven at 297569b](https://github.com/lpturmel/haven/commit/297569bde98838f2b604c2b7e5cccbb5530caf49) and [Hemlock at c205c9b](https://github.com/lpturmel/hemlock/commit/c205c9b4ceaa6293b29380ced81dbb06c1b47767) with Blood 0.0.19 and `--release --opt s`. Both bundles were extracted on the same volume on Apple silicon running macOS 27.0.
 
-## Reproduce the comparison
+Each cell shows the reference median followed by the Blood median. The harness alternated which app ran first and measured nine launch pairs after a warmup pair for each workload. The standard folder contains three directories and four files.
 
-Use a full clone with the original Haven commit. Building a separate worktree leaves the active checkout unchanged. Launches use isolated state directories. The harness captures only the test windows, writes unmasked pixel differences to `report.json`, and exits with status 1 on any pixel change. A live disk capacity reading can change between launches. Always inspect the two images and the reported difference rectangle.
+| Workload | First visible window (ms) | Resident memory (MiB) | Physical footprint (MiB) | CPU time (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| List | 274.2 → 226.9 | 101.94 → 71.27 | 53.17 → 32.80 | 207.8 → 178.7 |
+| 20 tabs | 296.0 → 242.0 | 102.19 → 69.30 | 46.55 → 27.49 | 211.0 → 172.6 |
+| 10,000 extra files | 311.9 → 249.3 | 111.33 → 74.52 | 60.17 → 36.47 | 485.1 → 451.5 |
 
-```sh
-git worktree add --detach ../haven-original e158d78219dc03326407d257501372bb97a63e9f
-(cd ../haven-original && scripts/bundle-macos.sh --locked)
-scripts/bundle-macos.sh --locked
-swiftc -O scripts/hemlock-compare.swift -o target/hemlock-compare
-old=../haven-original/target/bundle/Haven.app
+With 10,000 extra files, the first visible window arrived 20.1% sooner. Resident memory fell 33.1%, physical footprint 39.4% and cumulative CPU time 6.9%. Inspect [the List and 20-tab samples](benchmarks/list-and-tabs.json) and [the large directory samples](benchmarks/large-directory.json) for run-to-run variation.
+
+Timing starts with the launch request and ends when macOS reports a visible window. File rows and thumbnails may finish later. The harness reads `proc_pid_rusage` 1.2 seconds after finding the window. CPU time includes user and system work. Resident memory counts shared pages, while physical footprint estimates memory charged to the process. These observations on a busy desktop do not establish peak memory, frame rate or the time to finish painting every row.
+
+### File operations
+
+In a separate nine-sample [Blood benchmark](../bench/main.blood), a directory of 20,000 one-byte files took 50.69 ms to list and naturally sort with `getattrlistbulk` and 137.52 ms with the `fstatat` fallback. Both are paths in the new build. Projecting by name took 0.172 ms and sorting by modification time then name took 2.123 ms on the bulk path. The lexical highlighter processed 200,160 bytes across 4,448 lines in 0.902 ms. Highlighting can classify some syntax differently from the previous parser.
+
+## Whole-window comparison
+
+The harness compares every pixel, including alpha, after converting both captures to sRGB. It uses no masks or tolerances. The first run had **4 differing pixels out of 5,190,400**. All four fell on edges of the empty preview label. Each channel differed by at most 2 on a scale of 0 to 255. The following counts include every repeat of the packaged build comparison. Links open the raw reports.
+
+| Launch mode and delay | List | Grid | Columns | Home | Settings | Narrow List | 20 tabs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Paired, 1.5 s](benchmarks/windows.json) | 1 | 0 | 0 | 0 | 0 | 1 | 2 |
+| [Paired, 1.2 s](benchmarks/repeat.json) | 0 | 1 | 0 | 0 | 0 | 133,722 | 133,721 |
+| [Paired repeat, 1.5 s](benchmarks/repeat-1500.json) | 1 | 0 | 0 | 0 | 0 | 133,722 | 133,722 |
+| [One at a time, 1.5 s](benchmarks/separate.json) | 0 | 1 | 534 | 634 | 0 | 536 | 535 |
+
+Strict equality remains unverified. In both paired repeats the translucent sidebar and outer border also differed in the two 900 × 560 windows. These areas matched when the apps ran one at a time. In that run, live disk capacity changed between launches, accounting for 2,236 of 2,240 differences. Four text pixels remained. The reference itself changed at some text edges across runs. A [control using two copies of the reference](benchmarks/reference-control.json) matched within each pair for List and Narrow List.
+
+Comparisons cover these seven states at 1×. Other scales, interactive overlays and all possible file previews are outside this sample. The [independent validation](https://github.com/lpturmel/haven/pull/25#issuecomment-7997502489) covers additional scenarios and lists outstanding manual checks.
+
+## Reproduce
+
+Run `factory/checks.sh`, then `scripts/bundle-macos.sh`. The first build fetches the pinned Hemlock sources. Supply the signed reference bundle from `6d77a7f` on the same volume. The comparison tool uses synthetic folders and isolated state and captures the test windows only. Each invocation needs a new output directory.
+
+```bash
+swiftc -O scripts/hemlock-compare.swift -o target/compare
+old=/path/to/previous/Haven.app
 new=target/bundle/Haven.app
-target/hemlock-compare "$old" "$new" --out target/parity --paired-captures --settle-ms 1700
-target/hemlock-compare "$old" "$new" --out target/perf --metrics-only \
-    --views list,overflow --tabs 20 --warmups 1 --runs 7 --settle-ms 1200
-target/hemlock-compare "$old" "$new" --out target/large --metrics-only \
-    --views list --extra-files 10000 --warmups 1 --runs 7 --settle-ms 2000
+target/compare "$old" "$new" --out target/launch --metrics-only --runs 9 --warmups 1 --views list,overflow --tabs 20 --settle-ms 1200
+target/compare "$old" "$new" --out target/large --metrics-only --runs 9 --warmups 1 --views list --extra-files 10000 --settle-ms 1200
+scripts/blood.sh run --release haven_file_perf.main
 ```
 
-Choose new output directories for each run. With `--paired-captures` the two builds launch together to minimize changes to the live volume readings. The harness reports image differences only in this mode. For performance measurements it starts one application at a time, alternates order within each pair and reports medians.
+Run the two visual checks individually. Exit status 1 indicates differing pixels. Status 2 indicates a harness error. Paired capture starts both releases together to minimize changes in the volume readings. Sequential capture lets each window use the same desktop without the other release behind it.
 
-Launch time ends when the window becomes visible to WindowServer. After the requested settling time, `proc_pid_rusage` samples resident memory, physical footprint and cumulative user plus system CPU time. Physical footprint is macOS’s estimate of memory charged to the process. RSS also counts shared resident pages. These measurements cannot establish the time to first completed paint, frame rate or peak memory.
-
-## CPU scene measurements
-
-The [scene benchmark](../scripts/scene-bench) compares both implementations in one process and verifies the draw order, depth, payloads and texture batches before timing. Run it with a separate Hemlock checkout at the pinned revision.
-
-```sh
-python3 scripts/scene-bench/run.py --hemlock ../hemlock
+```bash
+target/compare "$old" "$new" --out target/paired --paired-captures --settle-ms 1500
+target/compare "$old" "$new" --out target/separate --settle-ms 1500
 ```
-
-On Apple silicon with Rust 1.100.0, Blood 0.0.19 and Hemlock `4731dfa`, these are the medians of 15 paired samples, each with 100 frames. Times are thread CPU microseconds per frame. Memory is the number of retained bytes requested from the Rust allocator for one finished scene. It excludes the GPU, the input fixture and allocator overhead. Each pair shows original → Hemlock.
-
-| Workload | Record (µs) | Replay (µs) | Retained bytes | Allocations on warm replay |
-| --- | ---: | ---: | ---: | ---: |
-| List | 124.809 → 78.783 | 141.485 → 86.344 | 602,384 → 373,892 | 2 → 0 |
-| Grid | 57.335 → 46.918 | 68.594 → 48.080 | 314,256 → 194,012 | 2 → 0 |
-| Palette | 140.844 → 85.944 | 154.454 → 105.068 | 602,384 → 381,944 | 3 → 0 |
-| Tooltip | 0.244 → 0.380 | 0.370 → 0.395 | 5,296 → 3,540 | 0 → 0 |
-| Mixed | 133.125 → 100.656 | 133.566 → 99.033 | 602,384 → 374,684 | 2 → 0 |
-
-All five fixtures produced identical ordered payloads and texture batches. List, grid and palette scenes retained 36.6–38.3% less Rust heap. The 15-command tooltip paid an additional 0.136 µs to record and 0.025 µs to replay. This benchmark measures the scheduler in isolation. See the application comparison for end-to-end measurements.
-
-## Application measurements
-
-The release at `d563f65` used the same Apple silicon Mac and Rust 1.100.0 as the original `e158d78`. The signed executable shrank from 32,845,424 to 26,353,792 bytes (19.8%). Stripping and signing the original in the same way gave 28,012,752 bytes, so the difference after equal stripping was 5.9%. Size changes include the code, dependency features, release profile and packaging.
-
-The seven paired window captures matched byte for byte. Across List, Grid, Columns, Home, Settings, narrow List and a 20-tab strip there were zero differences in 5,190,400 pixels. Both bundles used the same synthetic folder. The comparisons include the entire window and exclude the desktop. They do not cover every application state.
-
-For the following measurements, stage the two signed bundles in sibling folders on the same volume and use `--runs 9` in the two metrics commands above. Each cell gives the original median followed by Hemlock's.
-
-| Workload | Window visible (ms) | Resident memory (MiB) | Physical footprint (MiB) | Process CPU (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| List | 354.6 → 357.1 | 102.61 → 101.92 | 54.44 → 53.94 | 244.8 → 246.0 |
-| 20 tabs | 333.1 → 332.8 | 103.23 → 101.52 | 49.64 → 48.20 | 252.8 → 249.2 |
-| 10,000 extra files | 407.9 → 379.3 | 117.95 → 111.86 | 68.88 → 62.31 | 547.1 → 485.0 |
-
-These runs were on a busy development machine. The memory reduction was most visible in large directories. Window timing varied enough that a general startup improvement is unproven. In a separate seven-pair run using the original checkout and a temporary bundle directory, the new build took 14–21 ms longer to appear. Repeating with both apps in neighboring directories gave the table above. The optional 120 ms highlighting budget also varied with load, taking 136 ms in one run and 76 ms in a later run. Keep the raw JSON reports for any new comparison.

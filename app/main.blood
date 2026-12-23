@@ -1,0 +1,192 @@
+namespace haven
+
+fn config() -> hemlock.native.Options needs { std.sys.Env } {
+    let options = hemlock.native.Options {
+        title: "Haven"
+        min_width: 900, min_height: 560
+        display: std.num.parse_u64(std.os.env("HAVEN_DISPLAY") ?? "0") ?? 0
+    }
+    let parts = (std.os.env("HAVEN_WINDOW_SIZE") ?? "").replace("X","x").split("x")
+    if parts.len()==2 {
+        let w = std.num.parse_u64(parts[0].trim()) ?? 0u64
+        let h = std.num.parse_u64(parts[1].trim()) ?? 0u64
+        if w>0 && h>0 && w<16384 && h<16384 {
+            options.width = std.num.max(w.to_i32(),900i32)
+            options.height = std.num.max(h.to_i32(),560i32)
+        }
+    }
+    options
+}
+
+fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_files.Reply) needs { haven_files.Darwin } {
+    match move response {
+        .Resolved { id,path,select } => {
+            if id==s.resolution {
+                s.go(jobs,path)
+                if !select.is_empty() { s.pending.push(move select) }
+            }
+        }
+        .Renames { id, preview } => s.receive_bulk(jobs, id, move preview)
+        .Changed { id,result } => {
+            if s.field == .Bulk && s.bulk.commit == id {
+                s.bulk.commit = 0
+                if !result.error.is_empty() {
+                    s.bulk.preview.error = result.error.clone()
+                    s.dirty = true
+                    return
+                }
+                let count = s.bulk.paths.len()
+                s.dismiss(jobs)
+                s.message = "Renamed $count items"
+            }
+            if !result.undo.is_empty() { s.undo.push(move result.undo) }
+            if !result.error.is_empty() { s.message = result.error.clone() }
+            if id==s.command_id && s.command_dir==s.tabs[s.active].path {
+                s.invalidate_images = true
+                s.pending = move result.paths
+                s.load(jobs)
+                if id==s.rename_command && result.error.is_empty() { s.rename_listing=s.request }
+            }
+        }
+        .Opened(path) => {
+            let history:Vec<haven_files.Recent> = []
+            history.push(haven_files.Recent { path:path.clone(),used:haven_files.now().to_u64() })
+            for r in s.prefs.history {
+                if history.len()>=100 { break }
+                if r.path!=path { history.push(r.clone()) }
+            }
+            s.prefs.history = move history
+            s.changed=true
+        }
+        .Ejected(mount) => {
+            for tab in mut s.tabs {
+                if tab.path==mount || tab.path.starts_with("$mount/") { tab.path = ""; tab.selected.clear() }
+            }
+            s.load(jobs)
+            jobs.submit(.Volumes)
+        }
+        .Size { id,path,bytes } => { if id==s.request { s.sizes.insert(move path,bytes) } }
+        .Found { id,matches } => { if id==s.completion_id { s.matches=move matches } }
+        .Listed { id, listing } => {
+            if id==s.request {
+                s.accept(id,move listing)
+                s.peek(jobs)
+                if id!=0 && id==s.rename_listing { s.rename_listing=0; s.edit(jobs,.Rename) }
+            } else { s.column_reply(id,move listing) }
+        }
+        .TagRows { id,tags } => { if id==s.request { haven_files.apply_tag_rows(mut s.listing,move tags) } }
+        .Volumes(items) => {
+            if s.volumes == items { return }
+            if !s.menu.is_empty() && s.menu[0] is .Eject(i) {
+                if i>=items.len() || i>=s.volumes.len() || items[i].mount!=s.volumes[i].mount || !items[i].ejectable { s.menu.clear() }
+            }
+            s.volumes = move items
+        }
+        .Preview { id,preview } => { if id==s.preview_id { s.preview = move preview } }
+        .Completed { id,candidates } => { if id==s.completion_id { s.completions = move candidates } }
+        .Changes { id, .. } => { if id==s.request { s.invalidate_images=true; s.refresh(jobs) } }
+        .Error(message) => s.message = move message
+        _ => { return }
+    }
+    s.dirty = true
+}
+
+fn render_window(mut s:Workspace,mut v:Surface,mut win:hemlock.native.Window,icons:hemlock.ink.Cache,settings:bool) needs { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
+    if win.pixels == 0 { return }
+    let c = hemlock.ink.begin(win.pixels,win.pixel_width,win.pixel_height,win.stride,win.scale)
+    c.smoothing = s.prefs.font_smoothing
+    c.percent_alpha = true
+    c.clear()
+    v.begin(win.width.to_f32(),win.height.to_f32())
+    if settings { settings_page(s,mut v,c) }
+    else { paint(mut s,mut v,c,icons) }
+    c.end()
+    hemlock.native.present(mut win)
+}
+
+fn run(jobs:haven_files.Jobs,icons:hemlock.ink.Cache) needs { std.sys.Env, hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
+    let capture = (std.os.env("HAVEN_CAPTURE") ?? "")=="1"
+    jobs.submit(.LoadState)
+    jobs.submit(.Volumes)
+    let app = hemlock.native.start(capture)
+    menus(app)
+    let options = config()
+    let window = hemlock.native.open(app,options)
+    let settings = hemlock.native.Window.empty()
+    let view = Surface {}
+    let prefs_view = Surface {}
+    let prefs = haven_files.AppState {}
+    if jobs.wait() is .Some(.State(state)) { prefs = state.clone() }
+    let home = haven_files.home_dir()
+    let args: Vec<str> = []
+    let cwd = std.os.env("PWD") ?? home.clone()
+    for arg in std.os.args() {
+        if !arg.starts_with("-") { args.push(haven_files.expand(arg,cwd,home)) }
+    }
+    let s = restore(move prefs,home,args)
+    s.sidebar = (std.os.env("HAVEN_HIDE_SIDEBAR") ?? "")!="1"
+    s.settings = (std.os.env("HAVEN_OPEN_SETTINGS") ?? "")=="1"
+    if std.sys.Env.var("HAVEN_FONT_SMOOTHING") is .Some(value) { s.prefs.font_smoothing = value=="1" }
+    s.load(jobs)
+    let tick = haven_files.now()
+    let disks_checked = tick
+    while hemlock.native.visible(window) && !s.quit {
+        if hemlock.native.refresh(mut window) { s.dirty = true }
+        if settings.id!=0 && (!s.settings || !hemlock.native.visible(settings)) {
+            hemlock.native.close(mut settings)
+            s.settings = false
+            s.field = .None
+        }
+        if s.settings && settings.id==0 {
+            settings = hemlock.native.open(app,hemlock.native.Options { title:"Settings", width:560,height:560,min_width:560,min_height:560,display:options.display,sidebar:false,lights_x:14,lights_y:14,resizable:false,minimizable:false })
+            s.dirty = true
+        }
+        if settings.id!=0 && hemlock.native.refresh(mut settings) { s.dirty = true }
+        while jobs.poll() is .Some(reply) { s.receive(jobs,move reply) }
+        if s.invalidate_images { icons.clear(); s.invalidate_images=false }
+        while icons.poll() { s.dirty = true }
+        if s.dirty {
+            s.dirty = false
+            render_window(mut s,mut view,mut window,icons,false)
+            s.fetch_columns(jobs)
+            if settings.id!=0 { render_window(mut s,mut prefs_view,mut settings,icons,true) }
+        }
+        let now = haven_files.now()
+        if tick != now {
+            tick = now
+            if now-disks_checked>=5 { jobs.submit(.Volumes); disks_checked=now }
+            s.watch(jobs)
+            if !capture && s.changed {
+                s.snapshot()
+                jobs.submit(.SaveState(s.prefs.clone()))
+                s.changed = false
+            }
+        }
+        let event = hemlock.native.poll(mut app,if s.loading { 0.005 } else { 0.04 })
+        if event.kind==0 { continue }
+        if settings.id!=0 && event.window==settings.id { input(mut s,mut prefs_view,settings,jobs,event,true) }
+        else { input(mut s,mut view,window,jobs,event,false) }
+    }
+    if !capture && s.changed { s.snapshot(); jobs.submit(.SaveState(s.prefs.clone())) }
+    if settings.id!=0 { hemlock.native.close(mut settings) }
+    hemlock.native.close(mut window)
+    hemlock.native.stop(mut app)
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, hemlock.ink.Graphics, std.tasks.PoolTasks } {
+        let jobs = haven_files.Jobs.new()
+        let icons = hemlock.ink.Cache.new()
+        scope {
+            let fs = fork { jobs.serve() }
+            let images = fork { icons.serve() }
+            run(jobs,icons)
+            jobs.stop()
+            icons.stop()
+            std.tasks.Task.join_ok(move fs)
+            std.tasks.Task.join_ok(move images)
+        }
+        icons.release()
+        jobs.release()
+    }
+}

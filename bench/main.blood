@@ -1,0 +1,104 @@
+namespace haven_file_perf
+
+/// Same 20,000 one-byte files as the original listing budget. Run both
+/// implementations against the same fixture, alternating their order.
+priv fn measure(path: str, batch: bool) -> (u64, u64, u64)
+    needs { std.sys.Fs, std.os.Libc, haven_files.Darwin } {
+    let start = std.perf.now_ns()
+    let snapshot = if batch { haven_files.snapshot(path, false) } else { haven_files.list_dir(path, false) }
+    let listed = std.perf.now_ns()
+    assert snapshot.entries.len() == 20000
+    assert snapshot.entries[2].name == "file_2.txt"
+    assert snapshot.entries[19999].size == 1
+    let sort = haven_files.SortSpec {}
+    let by_name = haven_files.project(snapshot.entries, sort, "")
+    let name_end = std.perf.now_ns()
+    sort.click("Modified", false)
+    sort.click("Name", true)
+    let by_time = haven_files.project(snapshot.entries, sort, "")
+    let sorted = std.perf.now_ns()
+    assert by_name.len() == 20000 && by_time.len() == 20000
+    (listed - start, name_end - listed, sorted - name_end)
+}
+
+priv fn print_summary(name: str, measurements: [(u64, u64, u64)]) needs { std.sys.Stdio } {
+    let list: Vec<u64> = []
+    let project: Vec<u64> = []
+    let sort: Vec<u64> = []
+    for (a, b, c) in measurements {
+        list.push(a)
+        project.push(b)
+        sort.push(c)
+    }
+    list.sort()
+    project.sort()
+    sort.sort()
+    let i = list.len() / 2
+    std.sys.Stdio.eprintln("$name (median of ${list.len()} runs): listing incl. natural sort ${list[i] / 1000} µs, project by name ${project[i] / 1000} µs, modified/name sort ${sort[i] / 1000} µs")
+}
+
+priv fn syntax_budget() -> bool needs { std.sys.Stdio } {
+    let unit = [
+        "pub fn visit(root: &Path, key: &str) -> Result<Vec<Entry>, Error> {"
+        "    // Continue walking the subtree, skipping symbolic links."
+        "    if !root.is_dir() { return Err(Error::NotDirectory); }"
+        "    let mut results = Vec::with_capacity(512);"
+        r#"    let name = format!("Item {}", key);"#
+        "    for path in std::fs::read_dir(root)? { results.push(path?); }"
+        "    Ok(results)"
+        "}"
+    ]
+    let input: Vec<str> = []
+    let bytes = 0u64
+    while bytes < 200000 {
+        for line in unit {
+            input.push(line.clone())
+            bytes += line.len() + 1
+        }
+    }
+    let _ = haven_files.highlight("fn warmup() {}", "Rust")
+    let samples: Vec<u64> = []
+    let total = 0u64
+    for _ in 0..9 {
+        let start = std.perf.now_ns()
+        for line in input {
+            let spans = haven_files.highlight(line, "Rust")
+            total += spans.len()
+        }
+        samples.push(std.perf.now_ns() - start)
+    }
+    samples.sort()
+    let median = samples[4]
+    assert total > 10000
+    std.sys.Stdio.eprintln("$bytes bytes / ${input.len()} lines, median of nine: ${median / 1000} µs (120000 µs budget)")
+    median < 120000000
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin } {
+        let ok = syntax_budget()
+        if (std.sys.Env.arg(0) ?? "") == "--highlight-only" {
+            return if ok { 0u8 } else { 1u8 }
+        }
+        let dir = std.r#test.TempDir.with_prefix("haven-list-") ?? { return 1 }
+        defer dir.close_quiet()
+        for i in 0..20000 {
+            let path = haven_files.join(dir.path(), "file_$i.txt")
+            let file = std.sys.Fs.open(path, .CreateNew) ?? { return 1 }
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, "x") ?? { return 1 }
+        }
+        let _ = measure(dir.path(), false)
+        let _ = measure(dir.path(), true)
+        let fast: Vec<(u64, u64, u64)> = []
+        let fallback: Vec<(u64, u64, u64)> = []
+        for i in 0..9 {
+            if i % 2 == 0 { fast.push(measure(dir.path(), true)) }
+            fallback.push(measure(dir.path(), false))
+            if i % 2 == 1 { fast.push(measure(dir.path(), true)) }
+        }
+        print_summary("fstatat", fallback)
+        print_summary("getattrlistbulk", fast)
+        if ok { 0u8 } else { 1u8 }
+    }
+}

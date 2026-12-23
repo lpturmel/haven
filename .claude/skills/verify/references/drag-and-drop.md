@@ -1,83 +1,62 @@
-# Runbook: drag and drop in and out
+# Drag and drop
 
-Code:
-- In: `views::file_drop_target` (`crates/haven/src/views/mod.rs`) accepts
-  `DraggedFiles` (from Haven) and `ExternalPaths` (from Finder and other
-  apps) with one handler and one highlight. It's used by list, grid and
-  column rows, the column background, sidebar rows, the pin drop zone, tabs
-  and path-bar crumbs.
-- Out: `crates/haven/src/native_drag.rs`. When an in-app drag crosses the
-  window edge, `haven_macos::begin_file_drag` starts a native `NSDraggingSession`
-  (file URLs plus Finder icons), and the gpui drag is cancelled.
-- gpui patch: `vendor/gpui/src/platform/mac/window.rs`. Without it, the
-  synthetic-drag replay never stops after a native drag. See
-  `vendor/gpui/HAVEN_PATCHES.md`.
+Hemlock Native handles AppKit file URLs, source permissions, live modifiers
+and native sessions in `native/drops.blood`. Haven starts `drag_files` after
+a file drag passes the movement threshold. Incoming event 101 goes through
+the Hemlock hit tree and `Workspace.destination` in `app/input.blood`.
+The worker applies transfer checks in `files/operations.blood`.
 
-Drop rules (`views::must_copy`, unit-tested):
-- move within a volume and copy across volumes;
-- ⌥ forces a copy. It's read live from AppKit, because gpui's cached
-  modifiers miss ⌥ while another app owns the drag;
-- drags from apps that don't allow moving (an editor's file tree, a mail
-  attachment) always copy, via `gpui::external_drag_allows_move()`;
-- the cursor shows a "+" badge when the drop will copy and none when it will
-  move;
-- dropping a folder onto itself (its tab, sidebar row or crumb) is ignored.
+## Automated checks
 
-The drag source stays alive in a thread-local until
-`draggingSession:endedAtPoint:operation:`. Run one drag-out with
-`--env NSZombieEnabled=YES` to confirm there's no use-after-free.
+Run `scripts/blood.sh test`. Native tests cover operation masks.
+`app/interaction_tests.blood` checks duplicate pins and copying into a
+rendered folder row. `app/async_tests.blood` covers sidebar destinations,
+invalid batches containing their destination and rejection in Settings.
+These tests inject events. Real pointer feedback and Finder handoff need
+the interactive pass below.
 
-## Fixture
+## Disposable fixtures
 
 ```bash
-SRC=$(mktemp -d /tmp/haven-dnd-src.XXXXXX); DST=$(mktemp -d /tmp/haven-dnd-dst.XXXXXX)
-mkdir -p "$DST/inbox"; for f in one two three; do echo $f > "$SRC/$f.txt"; done
-open -g "$SRC"        # a Finder window to drag from and to
+SRC=$(mktemp -d /tmp/haven-dnd-src.XXXXXX)
+DST=$(mktemp -d /tmp/haven-dnd-dst.XXXXXX)
+mkdir -p "$DST/inbox"
+for f in one two three; do echo "$f" > "$SRC/$f.txt"; done
+open -g "$SRC"
 ```
 
-Launch Haven on `$DST` (see SKILL.md). The interactive steps need
-full-screen control: only when the screen is free.
+Launch isolated Haven on `$DST` using [the verification guide](../SKILL.md).
+Only take control when the screen is free. Use fresh copies of the fixtures
+for each case and keep every destination inside scratch storage.
 
-## Drag in (Finder → Haven)
+## Manual incoming drops
 
-For each target, drag `one.txt` (then a two-file selection) from Finder:
+Drag one file and then two files from Finder. Check destination highlighting,
+the copy badge, the actual source and destination contents and refresh
+without ⌘R.
 
-| Target | Expect |
+| Target | Expected result |
 |---|---|
-| List view background | file lands in `$DST` (moved: `$SRC` is on the same volume; no "+" badge while hovering) |
-| List row `inbox` | row highlights while hovered; file lands in `$DST/inbox` |
-| Grid tile `inbox` (⌥⌘2) | same, tile highlights |
-| Columns view (⌥⌘3) current column, and folder rows | lands in the folder |
-| Sidebar place or pin row | row highlights; lands in that folder |
-| Sidebar "Pinned" header area with a folder | folder gets pinned |
-| A tab in the tab strip | lands in that tab's folder |
-| A path-bar crumb | lands in that ancestor |
+| List or column background | Transfer into the current scratch folder |
+| Folder row in List or Columns, or tile in Grid | Transfer into that folder |
+| Scratch sidebar pin, tab or path crumb | Transfer into the displayed folder |
+| Empty pin area in the sidebar or on Home | Add the item once, leaving the source intact |
+| Settings, open dialog or menu | Ignore the drop |
 
-Hold ⌥ while dropping (pressed *during* the drag, Haven not active): the
-cursor gains a "+" and the source file stays (copy). Drag a file from an app
-that only lends a copy (VS Code's Explorer, for example) onto a same-volume
-folder: it's copied, not moved. Check every result
-with `ls`. The folder view refreshes live with no ⌘R.
+Verify moves within a volume, copies across two disposable volumes and
+copies when ⌥ is pressed during the drag. Repeat with a source that allows
+only copying. Reject self-drops, descendants and invalid batches without
+partially moving the source set.
 
-## Drag out (Haven → other apps)
+## Manual outgoing drops
 
-1. Drag `one.txt` from the list out of the window onto the Finder window
-   showing `$SRC`. While the cursor is inside Haven you see Haven's own
-   label preview. Once it leaves, the Finder icon follows the cursor, and
-   the drop moves the file into `$SRC` (same volume, Finder's rule).
-2. Drag a multi-selection out onto the Desktop: the stacked icons follow,
-   and all items land.
-3. Drag out, then back into Haven and drop on a folder: it works (it arrives
-   as a native drop).
-4. Drag out and release over nothing (or press Esc): the drag cancels and
-   nothing moves.
-5. **Runaway check** (the gpui patch): after each drag-out, Haven should go
-   idle. `ps -o %cpu= -p <pid>` stays near 0 a few seconds later. A
-   constant 5–20% means the synthetic drag never ended. Clicking and
-   hovering rows must behave normally afterwards.
-6. Dragging a sidebar pin (reordering) must never start a native drag.
-
-Headless coverage when the screen is busy: `cargo test -p haven` covers
-`native_drag::tests` (window-edge detection) and the drop rules
-(`drops_move_within_a_volume_and_copy_with_option`). The native hand-off
-itself needs a real mouse, so mark it **pending** rather than guessing.
+1. Drag from Haven to the scratch Finder window. Check native file icons,
+   a multi-selection and the final file locations. Avoid the owner's Desktop.
+2. Drag back into Haven and drop onto a folder. Then cancel with Esc or by
+   releasing over an invalid target. No files should move on cancellation.
+3. Sidebar pin drags must never start an outgoing file transfer.
+4. After each drop or cancellation check that selection, hover and clicks
+   still work. Inspect `ps -o %cpu= -p "$PID"` after a few idle seconds.
+   Report sustained CPU activity, repeated drag events or crashes. For
+   lifetime checks launch a separate isolated copy with
+   `--env NSZombieEnabled=YES` and inspect its diagnostics.

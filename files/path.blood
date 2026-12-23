@@ -1,0 +1,116 @@
+namespace haven_files
+
+pub struct Candidate {
+    replacement: str
+    name: str
+    is_dir: bool
+    rank: u8 = 0
+}
+
+priv fn percent_decode(text: str) -> str {
+    let at = 0u64
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    while at < text.len() {
+        if text.byte(at) == 37 && at + 2 < text.len() &&
+            std.text.is_ascii_hexdigit(text.byte(at + 1)) && std.text.is_ascii_hexdigit(text.byte(at + 2)) {
+            let hex = std.text.from_hex(text[at+1..at+3]) ?? { return "" }
+            if hex[0] == 0 { return "" }
+            bytes.push_byte(hex[0])
+            at += 3
+        } else {
+            bytes.push_byte(text.byte(at))
+            at += 1
+        }
+    }
+    bytes.to_str() ?? ""
+}
+
+pub fn expand(input: str, cwd: str, home: str) -> str {
+    let text = input.trim()
+    if text.starts_with("file://") {
+        text = percent_decode(text.strip_prefix("file://localhost") ?? text.strip_prefix("file://") ?? "")
+    }
+    if text.is_empty() { return "" }
+    if text == "~" { return home.clone() }
+    if text.starts_with("~/") { text = join(home, text[2..text.len()].clone()) }
+    if text.contains("$") {
+        text = text.replace(r"$HOME", home).replace(r"${HOME}", home)
+    }
+    if !text.starts_with("/") { text = join(cwd, text) }
+    std.path.normalize(text)
+}
+
+pub fn tildify(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if path.starts_with("$home/") { return "~${path[home.len()..path.len()]}" }
+    path.clone()
+}
+
+priv fn subsequence(query: str, name: str) -> bool {
+    let at = 0u64
+    for i in 0..name.len() {
+        if at == query.len() { break }
+        if name.byte(i) == query.byte(at) { at += 1 }
+    }
+    at == query.len()
+}
+
+priv fn candidate_before(a: Candidate, b: Candidate) -> bool {
+    if a.rank != b.rank { return a.rank < b.rank }
+    if a.is_dir != b.is_dir { return a.is_dir }
+    std.text.lower(a.name) < std.text.lower(b.name)
+}
+
+pub fn complete(input: str, cwd: str, home: str, show_hidden: bool, limit: u64) -> Vec<Candidate> needs { std.sys.Fs } {
+    if input == "~" { return [Candidate { replacement: "~/", name: "~", is_dir: true }] }
+    let prefix = if input.contains("/") { (std.text.rfind(input, "/") ?? 0u64) + 1 } else { 0u64 }
+    let head = input[0..prefix]
+    let needle = std.text.lower(input[prefix..input.len()])
+    let dir = if head.is_empty() { cwd.clone() } else { expand(head, cwd, home) }
+    let out: Vec<Candidate> = []
+    if dir.is_empty() || limit == 0 { return [] }
+    for item in std.sys.Fs.list(dir) ?? [] {
+        if item.name.starts_with(".") && !show_hidden && !needle.starts_with(".") { continue }
+        let text = std.text.lower(item.name)
+        let rank = if text.starts_with(needle) { 0u8 } else if text.contains(needle) { 1u8 }
+            else if subsequence(needle, text) { 2u8 } else { continue }
+        let folder = item.kind is .Dir
+        if item.kind is .Symlink {
+            let target = std.sys.Fs.stat(join(dir, item.name)) ?? { continue }
+            folder = target.kind is .Dir
+        }
+        let replacement = if folder { "$head${item.name}/" } else { "$head${item.name}" }
+        out.insert_top_k(Candidate { replacement: move replacement, name: item.name.clone(), is_dir: folder, rank }, limit) {
+            a, b => candidate_before(a, b)
+        }
+    }
+    move out
+}
+
+pub fn tab_completion(input: str, candidates: [Candidate]) -> Option<str> {
+    if candidates.len() == 0 || candidates[0].rank != 0 { return .None }
+    let first = candidates[0].replacement
+    if candidates.len() == 1 || candidates[1].rank != 0 { return .Some(first.clone()) }
+    let end = first.len()
+    for i in 1..candidates.len() {
+        if candidates[i].rank != 0 { break }
+        let next = candidates[i].replacement
+        let at = 0u64
+        while at < end && at < next.len() && first.byte(at) == next.byte(at) { at += 1 }
+        end = first.floor_char_boundary(at)
+        if end <= input.len() { return .None }
+    }
+    .Some(first[0..end].clone())
+}
+
+test "completion preserves user shorthand and shared Unicode prefixes" {
+    assert expand("../src", "/a/b", "/home") == "/a/src"
+    assert expand("file://localhost/a%20b", "/", "/home") == "/a b"
+    assert expand("~/a", "/", "/home") == "/home/a"
+    assert tildify("/home2/me", "/home") == "/home2/me"
+    let opts = [
+        Candidate { name: "élan", replacement: "~/élan/", is_dir: true }
+        Candidate { name: "élève", replacement: "~/élève/", is_dir: true }
+    ]
+    assert tab_completion("~/é", opts) == Option.Some("~/él")
+}

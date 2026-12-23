@@ -1,0 +1,192 @@
+namespace haven_files
+
+pub struct FuzzyMatch {
+    path: str
+    rel: str
+    is_dir: bool
+    indices: Vec<u32>
+    score: i64
+}
+
+priv struct Ignore {
+    base: str
+    pattern: str
+    folder: bool
+    include: bool
+    anchored: bool
+}
+
+priv struct Frame {
+    path: str
+    rel: str
+    depth: u64
+}
+
+priv fn read_rules(mut rules: Vec<Ignore>, path: str, rel: str) needs { std.sys.Fs } {
+    let input = std.sys.Fs.read_regular_bounded_nofollow(path, 262144) ?? { return }
+    let text = input.to_str() ?? { return }
+    for line in text.lines() {
+        let pattern = line.trim_end()
+        if pattern.is_empty() || pattern.starts_with("#") { continue }
+        let include = pattern.starts_with("!")
+        if include { pattern = pattern.strip_prefix("!") ?? "" }
+        let folder = pattern.ends_with("/")
+        if folder { pattern = pattern.strip_suffix("/") ?? "" }
+        let anchored = pattern.contains("/") && !pattern.starts_with("**/")
+        if pattern.starts_with("/") { pattern = pattern.strip_prefix("/") ?? "" }
+        if pattern.starts_with("**/") { pattern = pattern.strip_prefix("**/") ?? "" }
+        if pattern.is_empty() { continue }
+        rules.push(Ignore { base: rel.clone(), pattern: move pattern, include, folder, anchored })
+    }
+}
+
+priv fn glob(pattern: str, text: str, flags: i32) -> bool needs { Darwin } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(pattern) ?? { return false }
+        let path = std.ffi.CStr.from_str(text) ?? { return false }
+        Darwin.match_path(p, path, flags) == 0
+    }
+}
+
+priv fn ignored(rules: [Ignore], rel: str, name: str, folder: bool) -> bool needs { Darwin } {
+    let i = rules.len()
+    while i > 0 {
+        i -= 1
+        let rule = rules[i]
+        if rule.folder && !folder { continue }
+        if rule.anchored {
+            let start = if rule.base.is_empty() { 0u64 } else { rule.base.len() + 1 }
+            if start > rel.len() { continue }
+            if glob(rule.pattern, rel[start..rel.len()], 2) { return !rule.include }
+        } else if glob(rule.pattern, name, 0) { return !rule.include }
+    }
+    false
+}
+
+priv fn skip_dir(name: str) -> bool {
+    match name {
+        "node_modules" | ".git" | "target" | ".cache" | ".Trash" | "Library" => true
+        _ => false
+    }
+}
+
+priv fn score_path(rel: str, query: str, sensitive: bool, mut indices: Vec<u32>) -> Option<i64> {
+    indices.clear()
+    if query.is_empty() { return .Some(0) }
+    let needle = 0u64
+    let index = 0u32
+    let boundary = true
+    let prior = false
+    let score = 0i64
+    for c in rel.chars() {
+        let target = std.text.decode_char(query, needle)
+        if c == target.c || (!sensitive && std.text.lower_char(c) == target.c) {
+            indices.push(index)
+            score += if boundary { 16 } else if prior { 9 } else { 2 }
+            needle += target.len
+            if needle == query.len() { return .Some(score - index.to_i64()) }
+            prior = true
+        } else { prior = false }
+        boundary = c == 47 || c == 95 || c == 45 || c == 32 || c == 46
+        index += 1
+    }
+    .None
+}
+
+priv fn better(a: FuzzyMatch, b: FuzzyMatch) -> bool {
+    if a.score != b.score { return a.score > b.score }
+    if a.rel.len() != b.rel.len() { return a.rel.len() < b.rel.len() }
+    a.rel < b.rel
+}
+
+/// Depth-first search uses one retained rule stack and a bounded top-k result.
+/// A new query supersedes the older job without waiting for traversal to finish.
+priv fn find_paths(root: str, query: str, show_hidden: bool, gitignore: bool,
+    id: u64, current: std.sync.Atomic<u64>) -> Vec<FuzzyMatch>
+    needs { std.sys.Fs, std.os.Libc, Darwin } {
+    let stack: Vec<Frame> = [Frame { path: root.clone(), rel: "", depth: 0 }]
+    let rules: Vec<Ignore> = []
+    let out: Vec<FuzzyMatch> = []
+    let indices: Vec<u32> = []
+    let sensitive = std.text.lower(query) != query
+    while !stack.is_empty() {
+        if id != current.load(.Acquire) { return [] }
+        let frame = stack.pop() ?? { break }
+        rules.truncate(frame.depth)
+        if gitignore {
+            if frame.rel.is_empty() { read_rules(mut rules, join(frame.path, ".git/info/exclude"), "") }
+            read_rules(mut rules, join(frame.path, ".gitignore"), frame.rel)
+            read_rules(mut rules, join(frame.path, ".ignore"), frame.rel)
+        }
+        let dir = std.os.DirFd.open_dir_nofollow(frame.path) ?? { continue }
+        defer dir.close_quiet()
+        let entries = dir.list_dir() ?? { continue }
+        for item in entries {
+            if id != current.load(.Relaxed) { return [] }
+            if !show_hidden && item.name.starts_with(".") { continue }
+            let folder = item.kind is .Dir
+            if folder && skip_dir(item.name) { continue }
+            let rel = if frame.rel.is_empty() { item.name.clone() } else { join(frame.rel, item.name) }
+            if ignored(rules, rel, item.name, folder) { continue }
+            if folder {
+                stack.push(Frame { path: join(frame.path, item.name), rel: rel.clone(), depth: rules.len() })
+            }
+            let .Some(score) = score_path(rel, query, sensitive, mut indices) else { continue }
+            if out.len() >= 200 && score < out[199].score { continue }
+            let candidate = FuzzyMatch {
+                path: join(frame.path, item.name)
+                rel: move rel
+                is_dir: folder
+                indices: indices.clone()
+                score
+            }
+            out.insert_top_k(move candidate, 200) { a, b => better(a, b) }
+        }
+    }
+    move out
+}
+
+priv fn folder_size(path: str, cancel: std.sync.Atomic<bool>) -> u64 needs { std.os.Libc } {
+    let total = 0u64
+    let stack: Vec<str> = [path.clone()]
+    while !stack.is_empty() && !cancel.load(.Acquire) {
+        let root = stack.pop() ?? { break }
+        let dir = std.os.DirFd.open_dir_nofollow(root) ?? { continue }
+        defer dir.close_quiet()
+        let entries = dir.list_dir() ?? { continue }
+        for item in entries {
+            if cancel.load(.Relaxed) { return 0 }
+            if item.kind is .Symlink { continue }
+            let st = dir.fstatat(item.name, 0x20) ?? { continue }
+            let mode = std.sys.stat_mode(st) & 0xf000
+            if mode == 0x4000 { stack.push(join(root, item.name)) }
+            if mode == 0x8000 {
+                let size = std.sys.stat_size(st)
+                if size > 0 { total += std.num.min(size.to_u64(), std.u64.MAX - total) }
+            }
+        }
+    }
+    total
+}
+
+test "fuzzy scans honor nested ignores, hidden entries and cancellation" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.Fs.make_dir_all(join(root, "sub")) ?? { assert false }
+        std.sys.write_text(join(root, ".gitignore"), "*.tmp\n!ok.tmp\n") ?? { assert false }
+        for name in ["sub/ok.tmp", "sub/drop.tmp", "sub/.dot", "sub/alpha.md"] {
+            std.sys.write_text(join(root, name), "1234") ?? { assert false }
+        }
+        std.os.symlink(root, join(root, "sub/loop")) ?? { assert false }
+        let token = std.sync.Atomic.new<u64>(7)
+        let matches = find_paths(root, "tmp", false, true, 7, token)
+        assert matches.len() == 1 && matches[0].rel == "sub/ok.tmp"
+        let other = find_paths(root, "sam", false, false, 7, token)
+        assert other.len() == 1 && other[0].rel == "sub/alpha.md"
+        assert find_paths(root, "", true, false, 99, token).is_empty()
+        let stop = std.sync.Atomic.new<bool>(false)
+        assert folder_size(join(root, "sub"), stop) == 16
+    }
+}

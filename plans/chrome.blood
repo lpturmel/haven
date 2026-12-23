@@ -1,0 +1,129 @@
+namespace haven_views
+
+/// The horizontal strip only mounts visible tabs and one neighbor on each
+/// side. The lead and tail spacers preserve scroll extent and hit positions.
+@derive(Copy)
+pub struct Chrome {
+    first: u32 = 0
+    end: u32 = 0
+    lead: f32 = 0.0
+    tail: f32 = 0.0
+    tab_width: f32 = 100.0
+    viewport: f32 = 0.0
+    offset: f32 = 0.0
+    filter_width: f32 = 190.0
+    left_pad: f32 = 8.0
+    right_pad: f32 = 8.0
+    gap: f32 = 4.0
+    splitter: f32 = 4.0
+    card_pad: f32 = 6.0
+    strip_height: f32 = 40.0
+    tab_height: f32 = 28.0
+}
+
+fn between(x: f32, low: f32, high: f32) -> f32 {
+    if x < low { low } else if x > high { high } else { x }
+}
+
+fn occupied(count: u32, width: f32, gap: f32) -> f32 {
+    if count == 0 { return 0.0 }
+    count.to_f32() * width + (count - 1).to_f32() * gap
+}
+
+fn tab_index(x: f32, pitch: f32, count: u32) -> u32 {
+    if !(x > 0.0) { return 0 }
+    let position = x / pitch
+    if position.to_f64() >= count.to_f64() { return count }
+    position.to_u32()
+}
+
+pub fn chrome(width: f32, sidebar: bool, sidebar_width: f32, count: u32,
+              active: u32, previous_viewport: f32, offset: f32, reveal: bool) -> Chrome {
+    let plan = Chrome { offset }
+    let content = width - if sidebar { sidebar_width } else { 0.0 }
+    if content < 760.0 { plan.filter_width = 130.0 }
+    if !sidebar { plan.left_pad = 80.0 }
+    if count == 0 { return plan }
+
+    let left = if sidebar { sidebar_width + plan.splitter } else { plan.card_pad }
+    let inner = width - left - plan.card_pad - 2.0 - (plan.left_pad + plan.right_pad)
+    // The plus button stays outside the scroller. Before overflow, the
+    // trailing draggable spacer shares free space equally with the tabs.
+    let shares = count.to_f32() + 1.0
+    let free = inner - 26.0 - shares * plan.gap
+    plan.tab_width = between(free / shares, 100.0, 200.0)
+    let full = occupied(count, plan.tab_width, plan.gap)
+    plan.viewport = between(inner - 26.0 - 2.0 * plan.gap, 0.0, full)
+    let pitch = plan.tab_width + plan.gap
+    let resize = plan.viewport - previous_viewport
+    let limit = plan.viewport - full
+    // Do not undo wheel movement on unrelated redraws.
+    if (reveal || resize > 0.5 || resize < -0.5) && active < count {
+        let x = active.to_f32() * pitch
+        let right = x + plan.tab_width
+        if x + offset < 0.0 || plan.tab_width > plan.viewport {
+            plan.offset = -x
+        } else if right + offset > plan.viewport {
+            plan.offset = plan.viewport - right
+        }
+        plan.offset = between(plan.offset, limit, 0.0)
+    }
+    let start = -between(plan.offset, limit, 0.0)
+    let first = tab_index(start, pitch, count)
+    let last = tab_index(start + plan.viewport, pitch, count)
+    plan.first = if first > 0 { first - 1 } else { 0 }
+    plan.end = last + std.num.min(2u32, count - last)
+    plan.lead = occupied(plan.first, plan.tab_width, plan.gap)
+    plan.tail = occupied(count - plan.end, plan.tab_width, plan.gap)
+    plan
+}
+
+/// Keep the summation order of the measured text, including fractional
+/// advances. Find the longest suffix that leaves room for an overflow crumb.
+fn suffix_width(widths: [f32], first: u64) -> f32 {
+    let sum = 0.0f32
+    for i in first..widths.len() { sum += widths[i] }
+    sum
+}
+
+pub fn crumbs(widths: [f32], sep: f32, more: f32, space: f32) -> u64 {
+    let n = widths.len()
+    if n < 2 || space <= 0.0 { return 0 }
+    if suffix_width(widths, 0) + sep * (n - 1).to_f32() <= space { return 0 }
+    let first = 1u64
+    let last = n - 1
+    while first < last {
+        let middle = first + (last - first) / 2
+        let row = suffix_width(widths, middle) + more + sep * (n - middle).to_f32()
+        if row <= space { last = middle } else { first = middle + 1 }
+    }
+    first
+}
+
+test "tab strips fit the plus button and virtualize large restored sessions" {
+    let few = chrome(1000.0, true, 220.0, 5, 4, 0.0, 0.0, true)
+    assert few.tab_width == 117.0 && few.viewport == 601.0
+    assert few.first == 0 && few.end == 5 && few.offset == 0.0
+    let many = chrome(900.0, true, 220.0, 10000, 9999, 0.0, 0.0, true)
+    assert many.viewport == 618.0 && many.tab_width == 100.0
+    assert many.filter_width == 130.0
+    assert many.offset == -1039378.0
+    assert many.end == 10000 && many.end - many.first <= 8
+    assert many.lead + many.gap == many.first.to_f32() * 104.0
+    let wheel = chrome(900.0, true, 220.0, 20, 0, 618.0, -900.0, false)
+    assert wheel.offset == -900.0 && wheel.first == 7 && wheel.end == 16
+    assert wheel.tail == 412.0
+    let resized = chrome(900.0, false, 220.0, 20, 0, 618.0, -900.0, false)
+    assert resized.left_pad == 80.0 && resized.offset == 0.0
+    assert resized.filter_width == 190.0 && resized.viewport == 764.0
+}
+
+test "breadcrumbs keep the current folder even when the ellipsis also overflows" {
+    let widths = [110.0f32, 50.0, 30.0, 40.0, 60.0]
+    assert crumbs(widths, 14.0, 22.0, 0.0) == 0
+    assert crumbs(widths, 14.0, 22.0, 346.0) == 0
+    assert crumbs(widths, 14.0, 22.0, 345.0) == 1
+    assert crumbs(widths, 14.0, 22.0, 194.0) == 2
+    assert crumbs(widths, 14.0, 22.0, 193.5) == 3
+    assert crumbs(widths, 14.0, 22.0, 30.0) == 4
+}

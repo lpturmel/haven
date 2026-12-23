@@ -1,0 +1,152 @@
+namespace haven
+
+fn modal(field:Field) -> bool {
+    match field {
+        .Rename | .Bulk | .Tags | .Search | .Palette => true
+        _ => false
+    }
+}
+
+fn action_name(a:Action) -> str {
+    match a {
+        .Open => "Open", .OpenTab => "Open in New Tab", .NewTab => "New Tab", .NewFolder => "New Folder"
+        .Edit(.Rename) => "Rename", .Edit(.Bulk) => "Bulk Rename", .Edit(.Tags) => "Edit Tags"
+        .Edit(.Path) => "Go to Path", .Edit(.Search) => "Fuzzy Find", .Edit(.Filter) => "Filter"
+        .Copy => "Copy", .CopyPath => "Copy Path", .Cut => "Cut", .Paste => "Paste"
+        .Trash => "Move to Trash", .Duplicate => "Duplicate", .Undo => "Undo", .Sizes => "Calculate Folder Sizes"
+        .UnpinStart(_) => "Remove from Start Page", .UnpinSidebar(_) => "Remove from Sidebar"
+        .PinFolder => "Toggle Sidebar Pin", .PinStart => "Toggle Start Page Pin"
+        .View(i) => view_name(i), .Order(i) => order_key(i), .Preview => "Toggle Preview"
+        .Sidebar => "Toggle Sidebar", .Hidden => "Toggle Hidden Files", .Refresh => "Refresh"
+        .Reopen => "Reopen Closed Tab", .RunTerminal => "Open in Terminal", .RunEditor => "Open in Editor"
+        .Back => "Back", .Forward => "Forward", .Parent => "Enclosing Folder", .Start => "Start Page"
+        .FoldersFirst => "Folders First", .Reveal => "Show in Finder", .Settings => "Settings…"
+        .Viewer(true) => "Make Haven the Default File Viewer…", .Viewer(false) => "Restore Finder as Default"
+        .Info => "Get Info", .Eject(_) => "Eject", .Close(_) => "Close Tab", .Quit => "Quit Haven"
+        _ => ""
+    }
+}
+
+fn palette(query:str) -> Vec<Action> {
+    let items:Vec<Action> = [
+        .NewTab,.NewFolder,.Edit(.Path),.Edit(.Filter),.Edit(.Search),.View(1),.View(2),.View(3),
+        .Hidden,.Preview,.Sidebar,.Refresh,.Back,.Forward,.Parent,.Start,.Reopen,.Settings,
+        .RunTerminal,.RunEditor,.PinFolder,.PinStart,.Sizes,.Edit(.Rename),.Edit(.Bulk),.Edit(.Tags),
+        .Open,.OpenTab,.Duplicate,.Reveal,.CopyPath,.Copy,.Cut,.Paste,.Undo,.Trash,.Viewer(true),.Viewer(false)
+    ]
+    if query.is_empty() { return move items }
+    let result:Vec<Action> = []
+    let q = std.text.lower(query)
+    for a in items {
+        if std.text.lower(action_name(a)).contains(q) { result.push(a) }
+    }
+    move result
+}
+
+fn Workspace.context(mut s:Workspace,a:Action) {
+    s.field=.None
+    s.dirty=true
+    s.highlighted=0
+    s.menu=match a {
+        .Pin(i) => [.UnpinStart(i)]
+        .Favorite(i) => [.UnpinSidebar(i)]
+        .Drive(i) => {
+            if s.volumes[i].ejectable { [.Eject(i)] } else { [.Refresh] }
+        }
+        .Tab(i) => [.NewTab,.Close(i),.Reopen]
+        .File(_) => [.Open,.OpenTab,.Edit(.Rename),.Edit(.Bulk),.Duplicate,.Edit(.Tags),.Copy,.Cut,.CopyPath,
+            .PinFolder,.PinStart,.Reveal,.RunTerminal,.RunEditor,.Trash]
+        _ => [.NewFolder,.Paste,.Refresh,.Hidden,.View(1),.View(2),.View(3),.RunTerminal,.RunEditor,.PinFolder]
+    }
+}
+
+fn Workspace.choices(s:Workspace) -> u64 {
+    if !s.menu.is_empty() { return s.menu.len() }
+    match s.field {
+        .Palette => palette(s.editor.text).len()
+        .Search => s.matches.len()
+        .Path => s.completions.len()
+        _ => 0
+    }
+}
+
+fn Workspace.choose(mut s:Workspace,jobs:haven_files.Jobs,i:u64,win:hemlock.native.Window) needs { hemlock.native.Mac } {
+    if i>=s.choices() { return }
+    if !s.menu.is_empty() {
+        let a = s.menu[i]
+        s.action(jobs,a,win,false)
+    } else if s.field==.Palette {
+        let items = palette(s.editor.text)
+        s.action(jobs,items[i],win,false)
+    } else if s.field==.Path { s.action(jobs,.Complete(i),win,false) }
+    else if s.field==.Search {
+        let path=s.matches[i].path.clone()
+        let dir=s.matches[i].is_dir
+        s.dismiss(jobs)
+        if dir { s.go(jobs,path) }
+        else { s.go(jobs,haven_files.parent(path)); s.pending.push(move path) }
+    }
+}
+
+fn list_offset(count:u64,highlight:u64,rows:u64) -> u64 {
+    if count<=rows || highlight<rows { return 0 }
+    std.num.min(count-rows,highlight+1-rows)
+}
+
+fn overlays(s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,left:f32) needs { hemlock.ink.Graphics } {
+    let field=s.field
+    if field==.Tags { tag_dialog(s,mut v,c); return }
+    if field==.Rename { rename_dialog(s,mut v,c); return }
+    if field==.Bulk { bulk_dialog(s,mut v,c); return }
+    let n=s.choices()
+    let modal_open=modal(field)
+    let is_path = field==.Path
+    let context = !s.menu.is_empty()
+    let rows = std.num.min(n,if context { 16u64 } else { 10u64 })
+    if modal_open || context || (is_path && n>0) {
+        let w = if context { 236.0f32 } else if is_path { std.num.min(510.0f32,v.width-left-360.0) }
+            else { 560.0f32 }
+        let h=rows.to_f32()*27.0+if modal_open { 62.0f32 } else { 10.0f32 }
+        let x = if context { std.num.clamp(s.mx,6.0f32,v.width-w-6.0) } else if is_path { left+106.0 } else { ((v.width-w)*0.5).round() }
+        let y = if context { std.num.clamp(s.my,6.0f32,v.height-h-6.0) } else if is_path { 87.0f32 } else { 90.0f32 }
+        if modal_open {
+            c.fill(0.0,0.0,v.width,v.height,0.0,0x00000073)
+            v.hit(.Idle,0.0,0.0,v.width,v.height)
+        }
+        c.panel(x,y,w,h,9.0,0x2a2a30ff,0xffffff1a)
+        v.hit(.Idle,x,y,w,h)
+        let top=y+5.0
+        if modal_open {
+            let title=if field==.Search { "Find files and folders…" } else { "Type a command…" }
+            let ty=y+27.0
+            c.panel(x+12.0,ty-16.0,w-24.0,32.0,6.0,FIELD,BLUE)
+            if s.editor.text.is_empty() { c.text(title,x+22.0,ty,w-44.0,13.0,400,FAINT) }
+            field_text(s,c,x+22.0,ty,w-44.0)
+            top=y+50.0
+        }
+        let first=list_offset(n,s.highlighted,rows)
+        let commands:Vec<Action> = if field==.Palette { palette(s.editor.text) } else { [] }
+        for i in first..(first+rows) {
+            let cy=top+(i-first).to_f32()*27.0
+            let label=if context { action_name(s.menu[i]) }
+                else if is_path { s.completions[i].name.clone() }
+                else if field==.Search { s.matches[i].rel.clone() }
+                else { action_name(commands[i]) }
+            let chosen=if i==s.highlighted && !context { SEL } else { 0u32 }
+            v.button(c,.Pick(i),x+5.0,cy,w-10.0,27.0,5.0,chosen)
+            c.text(label,x+15.0,cy+14.0,w-30.0,13.0,400,TEXT)
+        }
+    }
+    if !s.message.is_empty() {
+        let w=std.num.min(v.width-80.0,c.measure(s.message,13.0,400)+36.0)
+        c.panel((v.width-w)*0.5,v.height-88.0,w,36.0,8.0,0x2a2a30ff,ACTIVE)
+        center(c,s.message,v.width*0.5,v.height-70.0,w-26.0,13.0,400,TEXT)
+    }
+}
+
+test "palette filtering and keyboard scrolling keep the chosen item visible" {
+    assert palette("hidden").len()==1
+    assert palette("hidden")[0]==.Hidden
+    assert list_offset(40,20,10)==11
+    assert list_offset(3,0,10)==0
+}

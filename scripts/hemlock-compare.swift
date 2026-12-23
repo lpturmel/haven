@@ -102,7 +102,7 @@ struct Fixture {
             try makeDirectory(home.appendingPathComponent(name))
         }
         for name in ["assets", "src", "docs"] { try makeDirectory(folder.appendingPathComponent(name)) }
-        try Data("fn main() {}\n".utf8).write(to: folder.appendingPathComponent("src/main.rs"))
+        try Data("namespace sample\npub fn main() {}\n".utf8).write(to: folder.appendingPathComponent("src/main.blood"))
         try Data("A small text file\n".utf8).write(to: folder.appendingPathComponent("a.txt"))
         try Data(repeating: 9, count: 50_000).write(to: folder.appendingPathComponent("example.bin"))
         try Data("# Hello\n".utf8).write(to: folder.appendingPathComponent(

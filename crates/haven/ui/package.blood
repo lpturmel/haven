@@ -1,5 +1,0 @@
-Package {
-    name: "haven_views"
-    version: "0.1.0"
-    ffi: Ffi { symbols: ["haven_*"] }
-}

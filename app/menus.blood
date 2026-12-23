@@ -1,0 +1,66 @@
+namespace haven
+
+/// Route menu choices through the same physical key codes as the shortcuts.
+/// Unbound commands carry a small application ID in a kind-102 event.
+fn menus(app: hemlock.native.App) needs { hemlock.native.Mac } {
+    let cmd = hemlock.native.COMMAND
+    let shift = cmd | hemlock.native.SHIFT
+    let alt = cmd | hemlock.native.OPTION
+    let mac = hemlock.native.menu(app, "Haven")
+    hemlock.native.item(mac, "Settings…", ",", 43, cmd)
+    hemlock.native.separator(mac)
+    hemlock.native.command(mac, "Make Haven the Default File Viewer…", 1)
+    hemlock.native.command(mac, "Restore Finder as Default", 2)
+    hemlock.native.separator(mac)
+    hemlock.native.item(mac, "Quit Haven", "q", 12, cmd)
+
+    let file = hemlock.native.menu(app, "File")
+    hemlock.native.item(file, "New Tab", "t", 17, cmd)
+    hemlock.native.item(file, "New Folder", "n", 45, shift)
+    hemlock.native.item(file, "Close Tab", "w", 13, cmd)
+    hemlock.native.item(file, "Reopen Closed Tab", "t", 17, shift)
+    hemlock.native.separator(file)
+    hemlock.native.item(file, "Open", "o", 31, cmd)
+    hemlock.native.item(file, "Open in New Tab", "\r", 36, cmd)
+    hemlock.native.item(file, "Rename…", "\r", 36, hemlock.native.SHIFT)
+    hemlock.native.item(file, "Bulk Rename…", "r", 15, shift)
+    hemlock.native.item(file, "Duplicate", "d", 2, cmd)
+    hemlock.native.item(file, "Edit Tags…", "t", 17, hemlock.native.CONTROL)
+    hemlock.native.item(file, "Move to Trash", "\u{8}", 51, cmd)
+    hemlock.native.separator(file)
+    hemlock.native.item(file, "Eject", "e", 14, cmd)
+
+    let edit = hemlock.native.menu(app, "Edit")
+    hemlock.native.item(edit, "Undo", "z", 6, cmd)
+    hemlock.native.separator(edit)
+    hemlock.native.item(edit, "Copy", "c", 8, cmd)
+    hemlock.native.item(edit, "Cut", "x", 7, cmd)
+    hemlock.native.item(edit, "Paste", "v", 9, cmd)
+    hemlock.native.item(edit, "Copy Path", "c", 8, shift)
+    hemlock.native.item(edit, "Select All", "a", 0, cmd)
+
+    let views = hemlock.native.menu(app, "View")
+    hemlock.native.item(views, "as List", "1", 18, alt)
+    hemlock.native.item(views, "as Grid", "2", 19, alt)
+    hemlock.native.item(views, "as Columns", "3", 20, alt)
+    hemlock.native.separator(views)
+    hemlock.native.item(views, "Toggle Preview", "p", 35, alt)
+    hemlock.native.item(views, "Toggle Sidebar", "s", 1, alt)
+    hemlock.native.item(views, "Toggle Hidden Files", ".", 47, shift)
+    hemlock.native.command(views, "Calculate Folder Sizes", 3)
+    hemlock.native.separator(views)
+    hemlock.native.item(views, "Command Palette", "k", 40, cmd)
+    hemlock.native.item(views, "Fuzzy Find", "p", 35, cmd)
+
+    let go = hemlock.native.menu(app, "Go")
+    hemlock.native.item(go, "Back", "[", 33, cmd)
+    hemlock.native.item(go, "Forward", "]", 30, cmd)
+    hemlock.native.item(go, "Enclosing Folder", "\u{f700}", 126, cmd)
+    hemlock.native.item(go, "Start Page", "s", 1, shift)
+    hemlock.native.item(go, "Home", "h", 4, shift)
+    hemlock.native.item(go, "Go to Path…", "l", 37, cmd)
+}
+
+fn confirm_default(win: hemlock.native.Window, enable: bool) needs { hemlock.native.Mac } {
+    let _ = hemlock.native.request_folder_viewer(win, !enable)
+}
