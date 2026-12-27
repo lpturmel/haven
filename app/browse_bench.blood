@@ -1,0 +1,101 @@
+namespace haven.browse_perf
+
+// Use the app's workspace and workers without window management, rendering
+// or synthetic input delays. Discard the first pass over the fixture.
+priv fn report_times(label: str, move samples: Vec<u64>) needs { std.sys.Stdio } {
+    assert samples.len() == 10
+    let _ = samples.remove(0) ?? 0u64
+    samples.sort()
+    std.sys.Stdio.eprintln("$label median of ${samples.len()}: ${samples[samples.len() / 2] / 1000} µs")
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let extensions = ["txt", "rs", "json", "png", "pdf", "zip", "md", "csv"]
+        let rules = "*.o\n*.log\n*.bak\n*.tmp\n*.swp\n.DS_Store\n.env\nbuild/\ndist/\n*.zip\n"
+        std.sys.write_text(haven_files.join(root, ".gitignore"), rules) ?? { assert false }
+        let bytes = rules.len()
+        for i in 0..20000 {
+            let ext = extensions[i % extensions.len()]
+            let name = "Report $i.$ext"
+            let value = "entry ${i * 73 % 10000}"
+            let file = std.sys.Fs.open(haven_files.join(root, name), .CreateNew) ?? { assert false; return }
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, value) ?? { assert false }
+            bytes += value.len()
+        }
+        let jobs = haven_files.Jobs.at(root, "")
+        let s = haven.restore(haven_files.AppState { preview_visible: false }, root, [root.clone()])
+        let win = hemlock.native.Window.empty()
+        let listings: Vec<u64> = []
+        let sizes: Vec<u64> = []
+        let kinds: Vec<u64> = []
+        let filters: Vec<u64> = []
+        let names: Vec<u64> = []
+        let searches: Vec<u64> = []
+        let completions: Vec<u64> = []
+        let totals: Vec<u64> = []
+        scope {
+            let worker = fork { jobs.serve() }
+            for run in 0..10 {
+                let start = std.perf.now_ns()
+                s.load(jobs)
+                if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
+                listings.push(std.perf.now_ns() - start)
+                assert s.count() == 20000
+                start = std.perf.now_ns()
+                s.action(jobs, .Order(2), win, false)
+                sizes.push(std.perf.now_ns() - start)
+                assert s.listing.entries[s.order[0].to_u64()].size == 10
+                start = std.perf.now_ns()
+                s.action(jobs, .Order(3), win, false)
+                kinds.push(std.perf.now_ns() - start)
+                assert s.listing.entries[s.order[0].to_u64()].ext == "csv"
+                start = std.perf.now_ns()
+                s.edit(jobs, .Filter)
+                for key in ["1", "2", "3"] {
+                    s.editor.insert(key)
+                    s.edited(jobs)
+                }
+                assert s.count() == 140
+                s.dismiss(jobs)
+                filters.push(std.perf.now_ns() - start)
+                assert s.count() == 20000
+                start = std.perf.now_ns()
+                s.action(jobs, .Order(0), win, false)
+                names.push(std.perf.now_ns() - start)
+                assert s.order[0] == 0 && s.order[19999] == 19999
+                start = std.perf.now_ns()
+                jobs.submit(.Complete { id:run, input:"Rep", cwd:root.clone(), show_hidden:false })
+                let .Some(.Completed { candidates, .. }) = jobs.wait() else { assert false; break }
+                completions.push(std.perf.now_ns() - start)
+                assert candidates.len() == 64 && candidates[0].name == "Report 0.txt"
+                start = std.perf.now_ns()
+                jobs.submit(.Find { id:run, root:root.clone(), query:"r123", show_hidden:false, respect_gitignore:true })
+                let .Some(.Found { matches, .. }) = jobs.wait() else { assert false; break }
+                searches.push(std.perf.now_ns() - start)
+                assert matches.len() == 200
+                for item in matches { assert !item.rel.ends_with(".zip") }
+                start = std.perf.now_ns()
+                jobs.submit(.Size { id:run, row:0, path:root.clone() })
+                let .Some(.Size { bytes:total, .. }) = jobs.wait() else { assert false; break }
+                totals.push(std.perf.now_ns() - start)
+                assert total == .Some(bytes)
+            }
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+        report_times("Load folder", move listings)
+        report_times("Sort by size", move sizes)
+        report_times("Sort by kind", move kinds)
+        report_times("Filter 1 → 12 → 123 → clear by kind", move filters)
+        report_times("Sort by name", move names)
+        report_times("Complete Rep", move completions)
+        report_times("Fuzzy find r123 with ignore rules", move searches)
+        report_times("Calculate folder size", move totals)
+    }
+}

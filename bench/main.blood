@@ -11,11 +11,11 @@ priv fn measure(path: str, batch: bool) -> (u64, u64, u64)
     assert snapshot.entries[2].name == "file_2.txt"
     assert snapshot.entries[19999].size == 1
     let sort = haven_files.SortSpec {}
-    let by_name = haven_files.project(snapshot.entries, sort, "")
+    let by_name = snapshot.project(sort, "")
     let name_end = std.perf.now_ns()
     sort.click("Modified", false)
     sort.click("Name", true)
-    let by_time = haven_files.project(snapshot.entries, sort, "")
+    let by_time = snapshot.project(sort, "")
     let sorted = std.perf.now_ns()
     assert by_name.len() == 20000 && by_time.len() == 20000
     (listed - start, name_end - listed, sorted - name_end)

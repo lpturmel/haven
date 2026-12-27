@@ -1,0 +1,9 @@
+{
+  "description": "Kind sort groups folders first. The selected big.bin stays highlighted under its header and the kind labels are in ascending order within each group.",
+  "view": "List",
+  "state": {
+    "default_sort": {"keys": [["Kind", false]], "folders_first": true},
+    "preview_visible": false
+  },
+  "args": ["$FIXTURE/big.bin"]
+}

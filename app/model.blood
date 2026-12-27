@@ -130,6 +130,7 @@ struct Workspace {
     crumbs: Vec<str> = []
     listing: haven_files.Listing = haven_files.Listing {}
     order: Vec<u32> = []
+    unfiltered: Vec<u32> = []
     selection_bytes: u64 = 0
     request: u64 = 0
     loading: bool = false
@@ -319,6 +320,7 @@ fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
     s.preview = haven_files.Preview {}
     s.prepare_columns()
     s.order.clear()
+    s.unfiltered = []
     s.selection_bytes = 0
     jobs.cancel_sizes()
     s.sizes = SizeReads {}
@@ -335,8 +337,29 @@ fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
 
 fn Workspace.project(mut s: Workspace) {
     let t = s.tabs[s.active]
-    s.order = haven_files.project(s.listing.entries, t.sort, t.filter)
+    s.unfiltered = []
+    s.order = s.listing.project(t.sort, t.filter)
     s.dirty = true
+}
+
+// Cache only the unfiltered row IDs for this sort and snapshot. A reload
+// or metadata reorder invalidates them through load/project. During a size
+// sort the keys can change between edits until the last size reply arrives.
+fn Workspace.refilter(mut s: Workspace, move value: str) {
+    let tab = s.tabs[s.active]
+    let first = tab.filter.is_empty()
+    let refining = value.contains(tab.filter)
+    let sizing = s.sizes.running != 0 && tab.sort.rank("Size").is_some()
+    s.tabs[s.active].filter = move value
+    s.tabs[s.active].offset = 0.0
+    if sizing || (!refining && s.unfiltered.is_empty()) { s.project(); return }
+    if s.tabs[s.active].filter.is_empty() {
+        if !first { s.order = std.mem.replace(mut s.unfiltered, []) }
+        return
+    }
+    if first { s.unfiltered = s.order.clone() }
+    else if !refining { s.order = s.unfiltered.clone() }
+    haven_files.narrow(mut s.order, s.listing.entries, s.tabs[s.active].filter)
 }
 
 fn Workspace.count(s: Workspace) -> u32 { s.order.len().to_u32() }

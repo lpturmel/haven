@@ -164,9 +164,7 @@ fn Workspace.edited(mut s:Workspace,jobs:haven_files.Jobs) {
     match s.field {
         .Filter => {
             let selected = s.selected_paths()
-            s.tabs[s.active].filter = move value
-            s.tabs[s.active].offset = 0.0
-            s.project()
+            s.refilter(move value)
             s.restore_selection(move selected)
             s.peek(jobs)
         }

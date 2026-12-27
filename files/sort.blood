@@ -106,6 +106,86 @@ priv fn contains_folded(name: str, lower: str) -> bool {
     false
 }
 
+// The snapshot already supplies the ascending natural-name tie break.
+// Sort stably inside each group and extract expensive labels once per row.
+// Bitwise inversion reverses the full integer range, including signed minima.
+priv fn sort_group(mut rows: [u32], entries: [Entry], field: SortField) {
+    if rows.len() < 2 { return }
+    let descending = field.descending
+    match field.key {
+        "Size" => {
+            let mask = if descending { std.u64.MAX } else { 0u64 }
+            rows.sort_by_key { i => entries[i.to_u64()].size ^ mask }
+        }
+        "Modified" | "Created" => {
+            let mask = if descending { -1i64 } else { 0i64 }
+            let modified = field.key == "Modified"
+            rows.sort_by_key { i =>
+                let e = entries[i.to_u64()]
+                (if modified { e.modified } else { e.created }) ^ mask
+            }
+        }
+        "Kind" => {
+            // Many extensions share a label. Sort the distinct labels and
+            // keep each bucket in its original natural order.
+            let groups: Map<str, Vec<u32>> = Map.new()
+            for i in rows {
+                let group = groups.ensure(kind_label(entries[i.to_u64()]), [])
+                let buckets = groups.values_view_mut()
+                buckets[group].push(i)
+            }
+            let labels = groups.keys()
+            labels.sort()
+            let at = 0u64
+            for i in 0..labels.len() {
+                let key = labels[if descending { labels.len() - i - 1 } else { i }]
+                if groups.get_view(key) is .Some(group) {
+                    for row in group.view_of() { rows[at] = row; at += 1 }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Project a worker snapshot. Fall back to the general comparator for
+/// arbitrary input, mixed folders, and compound sorts beyond a name tie break.
+pub fn Listing.project(listing: Listing, spec: SortSpec, filter: str) -> Vec<u32> {
+    let entries = listing.entries.view_of()
+    let .Some(split) = listing.natural_split else { return project(entries, spec, filter) }
+    if (!spec.folders_first && split > 0 && split < entries.len()) ||
+        spec.keys.is_empty() || spec.keys.len() > 2 ||
+        (spec.keys.len() == 2 && (spec.keys[1].key != "Name" || spec.keys[1].descending)) {
+        return project(entries, spec, filter)
+    }
+    let field = spec.keys[0]
+    let natural = field.key == "Name" && !field.descending
+    if !natural && field.key != "Size" && field.key != "Modified" && field.key != "Created" && field.key != "Kind" {
+        return project(entries, spec, filter)
+    }
+    let rows = Vec.with_capacity<u32>(entries.len())
+    if filter.is_empty() {
+        for i in 0..entries.len() { rows.push(i.to_u32()) }
+    } else {
+        let needle = std.text.lower(filter)
+        for i in 0..entries.len() {
+            if contains_folded(entries[i].name, needle) { rows.push(i.to_u32()) }
+        }
+    }
+    if natural { return move rows }
+    let boundary = if filter.is_empty() { split } else { rows.view_of().partition_point { i => i.to_u64() < split } }
+    let n = rows.len()
+    sort_group(mut rows.slice_mut(0, boundary), entries, field)
+    sort_group(mut rows.slice_mut(boundary, n), entries, field)
+    move rows
+}
+
+/// Refining a substring query keeps the relative order of every survivor.
+pub fn narrow(mut rows: Vec<u32>, entries: [Entry], filter: str) {
+    let needle = std.text.lower(filter)
+    rows.retain { i => contains_folded(entries[i.to_u64()].name, needle) }
+}
+
 /// Sort row ids so all tabs and previews can share a single snapshot. If the
 /// listing already has the requested order the path is linear in row count.
 pub fn project(entries: [Entry], spec: SortSpec, filter: str) -> Vec<u32> {
@@ -147,4 +227,36 @@ test "sort preserves natural order, folds case and projects secondary keys" {
     spec.click("Kind", true)
     spec.click("Kind", true)
     assert spec.keys.len() == 1
+}
+
+test "snapshot projections match the comparator with tied names, folders, filters and extreme keys" {
+    let entries: Vec<Entry> = []
+    for i in 0..525 {
+        let ext = ["txt", "jpg", "jpeg", "app", "unknown", "rs"][i % 6]
+        let name = "Ä-${i % 91}.$ext"
+        entries.push(Entry {
+            name: name.clone(), sort_key: natural_key(name), ext: ext.clone()
+            is_dir: i % 7 == 0 || ext == "app", is_package: ext == "app"
+            size: if i % 9 == 0 { std.u64.MAX } else { i % 5 }
+            created: if i % 4 == 0 { std.i64.MIN } else { i.to_i64() - 100 }
+            modified: if i % 3 == 0 { std.i64.MAX } else { -1i64 }
+        })
+    }
+    let listing = sorted_listing(move entries)
+    for key in ["Name", "Modified", "Size", "Kind", "Created", "Extension"] {
+        for descending in [true, false] {
+            let spec = SortSpec { keys: [SortField { key:key.clone(), descending }] }
+            for filter in ["", "ä-1", ".j", "missing"] {
+                assert listing.project(spec, filter) == project(listing.entries, spec, filter)
+            }
+            spec.click("Name", true)
+            assert listing.project(spec, "") == project(listing.entries, spec, "")
+            spec.folders_first = false
+            assert listing.project(spec, "") == project(listing.entries, spec, "")
+        }
+    }
+    let compound = SortSpec {}
+    compound.click("Size", false)
+    compound.click("Kind", true)
+    assert listing.project(compound, "2") == project(listing.entries, compound, "2")
 }

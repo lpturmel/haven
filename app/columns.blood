@@ -25,7 +25,7 @@ fn Workspace.save_parent(mut s: Workspace, path: str, dest: str) {
     // Move both buffers when the projection includes every entry. A filtered
     // parent needs a fresh projection, still sharing the original metadata.
     let order = if s.order.len() == listing.entries.len() { std.mem.replace(mut s.order, []) }
-        else { haven_files.project(listing.entries, s.tabs[s.active].sort, "") }
+        else { listing.project(s.tabs[s.active].sort, "") }
     s.columns.push(Column {
         path: path.clone(), ticket, listing: move listing, order: move order, offset: s.tabs[s.active].offset
     })
@@ -79,13 +79,13 @@ fn Workspace.column_reply(mut s: Workspace, ticket: u64, move listing: haven_fil
         listing = haven_files.Listing { error: "Folder no longer available" }
     }
     if s.adjacent.ticket == ticket {
-        s.adjacent.order = haven_files.project(listing.entries, sort, "")
+        s.adjacent.order = listing.project(sort, "")
         s.adjacent.listing = move listing
         return
     }
     for parent in mut s.columns {
         if parent.ticket == ticket {
-            parent.order = haven_files.project(listing.entries, sort, "")
+            parent.order = listing.project(sort, "")
             parent.listing = move listing
             return
         }
