@@ -150,6 +150,18 @@ fn render_window(mut s:Workspace,mut v:Surface,mut win:hemlock.native.Window,ico
     }
 }
 
+// Closing Settings can leave AppKit with no key window. Menu shortcuts
+// still arrive in that state, but ordinary typing never reaches the editor.
+priv fn resume_typing(win: hemlock.native.Window, capture: bool) needs { hemlock.native.Mac } {
+    if capture { return }
+    let app = hemlock.native.Mac.get(hemlock.native.Mac.cls(c"NSApplication"), hemlock.native.Mac.sel(c"sharedApplication"))
+    if hemlock.native.Mac.flag(app, hemlock.native.Mac.sel(c"isActive")) == 0 ||
+        hemlock.native.Mac.get(app, hemlock.native.Mac.sel(c"keyWindow")) != 0 ||
+        hemlock.native.Mac.flag(win.id, hemlock.native.Mac.sel(c"isVisible")) == 0 ||
+        hemlock.native.Mac.flag(win.id, hemlock.native.Mac.sel(c"isMiniaturized")) != 0 { return }
+    hemlock.native.raise(win)
+}
+
 fn run(mut app:hemlock.native.App,jobs:haven_files.Jobs,icons:hemlock.ink.Cache,capture:bool,move starting:Option<Workspace>) needs { std.sys.Env, hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
     let options = config()
     let early:Option<Workspace> = match move starting {
@@ -181,6 +193,8 @@ fn run(mut app:hemlock.native.App,jobs:haven_files.Jobs,icons:hemlock.ink.Cache,
             hemlock.native.close(mut settings)
             s.settings = false
             s.field = .None
+            resume_typing(window, capture)
+            s.dirty = true
         }
         if s.settings && settings.id==0 {
             settings = open_surface(app,hemlock.native.Options { title:"Settings", width:560,height:560,min_width:560,min_height:560,display:options.display,sidebar:false,lights_x:14,lights_y:14,resizable:false,minimizable:false })

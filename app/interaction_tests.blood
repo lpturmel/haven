@@ -171,9 +171,18 @@ priv fn verify(mut d: Driver, jobs: haven_files.Jobs, which: Scenario, root: str
             assert d.s.settings_offset == 172.0 && d.s.tabs[0].offset == 0.0
             d.cmd(jobs, 13)
             assert !d.s.settings && !d.s.quit
+            d.cmd(jobs, 37)
+            d.type_text(jobs, "Nes")
+            d.path_ready(jobs)
+            assert d.s.editor.text == "Nes" && d.s.completions[0].replacement == "Nested Notes/"
+            d.key(jobs, 53)
             d.cmd(jobs, 43)
             d.key(jobs, 53)
             assert !d.s.settings && d.s.prefs.show_hidden
+            d.cmd(jobs, 37)
+            d.type_text(jobs, "be")
+            d.path_ready(jobs)
+            assert d.s.editor.text == "be" && d.s.completions[0].replacement == "beta.txt"
         }
         .Completion => {
             d.cmd(jobs, 37)
