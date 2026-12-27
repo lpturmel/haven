@@ -152,16 +152,16 @@ priv fn sort_group(mut rows: [u32], entries: [Entry], field: SortField) {
 /// arbitrary input, mixed folders, and compound sorts beyond a name tie break.
 pub fn Listing.project(listing: Listing, spec: SortSpec, filter: str) -> Vec<u32> {
     let entries = listing.entries.view_of()
-    let .Some(split) = listing.natural_split else { return project(entries, spec, filter) }
+    let .Some(split) = listing.natural_split else { return haven_files.project(entries, spec, filter) }
     if (!spec.folders_first && split > 0 && split < entries.len()) ||
         spec.keys.is_empty() || spec.keys.len() > 2 ||
         (spec.keys.len() == 2 && (spec.keys[1].key != "Name" || spec.keys[1].descending)) {
-        return project(entries, spec, filter)
+        return haven_files.project(entries, spec, filter)
     }
     let field = spec.keys[0]
     let natural = field.key == "Name" && !field.descending
     if !natural && field.key != "Size" && field.key != "Modified" && field.key != "Created" && field.key != "Kind" {
-        return project(entries, spec, filter)
+        return haven_files.project(entries, spec, filter)
     }
     let rows = Vec.with_capacity<u32>(entries.len())
     if filter.is_empty() {

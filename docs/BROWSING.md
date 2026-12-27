@@ -19,7 +19,7 @@ The starting point was [9027e8c](https://github.com/lpturmel/haven/commit/9027e8
 
 The largest improvement was for a selective query over simple ignore rules. Searching a directory with no rules or with complex patterns can give a much smaller gain. Path completion is an unchanged control. The small difference there is within the variation across runs. Directory loads still need a complete filesystem scan.
 
-The [benchmark](../app/browse_bench.blood) times loading through the worker and installing the listing, changing column sorts, typing and clearing a filter, and waiting for worker replies. It excludes fixture creation, window startup, AppKit polling, drawing and image decoding. The timings describe warm caches on this Mac. Storage, filename distribution, query selectivity and ignore patterns affect the results. They do not predict a single speedup for the whole app.
+The [benchmark](../browse/main.blood) times loading through the worker and installing the listing, changing column sorts, typing and clearing a filter, and waiting for worker replies. It excludes fixture creation, window startup, AppKit polling, drawing and image decoding. The timings describe warm caches on this Mac. Storage, filename distribution, query selectivity and ignore patterns affect the results. They do not predict a single speedup for the whole app.
 
 ## How it works
 
@@ -30,4 +30,4 @@ The [benchmark](../app/browse_bench.blood) times loading through the worker and 
 
 ## Repeating the comparison
 
-Use separate checkouts with the same compiler and pinned Hemlock packages. Copy `app/browse_bench.blood` and `scripts/browse-bench.sh` from this revision into the older checkout. Run `scripts/browse-bench.sh` in each checkout. For repeats the compiled program is `target/browse-benchmark`. Run one program at a time and alternate which checkout goes first. The separate `scripts/blood.sh run --release haven_file_perf.main` benchmark covers natural sorting, projection, modification time sorting and syntax highlighting.
+Use separate checkouts with the same compiler and pinned Hemlock packages. To benchmark `9027e8c`, copy the `browse/` directory, `workspace.blood` and `scripts/browse-bench.sh` from this revision into that checkout. Run `scripts/browse-bench.sh` in each checkout. For repeats the compiled program is `target/browse-benchmark`. Run one program at a time and alternate which checkout goes first. The separate `scripts/blood.sh run --release haven_file_perf.main` benchmark covers natural sorting, projection, modification time sorting and syntax highlighting.
