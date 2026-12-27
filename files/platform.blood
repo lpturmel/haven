@@ -261,8 +261,7 @@ priv fn tagged(name: str) -> Listing needs { std.sys.Process, std.os.Libc, Darwi
             entries.push(move e)
         }
     }
-    entries.sort_by { a, b => by_name(a, b) }
-    Listing { entries: move entries }
+    sorted_listing(move entries)
 }
 
 priv fn resolve_location(id: u64, input: str, cwd: str, home: str) -> Reply needs { std.sys.Fs } {

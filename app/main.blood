@@ -59,8 +59,14 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
             s.changed=true
         }
         .Ejected(mount) => {
-            for tab in mut s.tabs {
-                if tab.path==mount || tab.path.starts_with("$mount/") { tab.path = ""; tab.selected.clear() }
+            for i in 0..s.tabs.len() {
+                let path = s.tabs[i].path
+                if path != mount && !path.starts_with("$mount/") { continue }
+                // Going Home after a successful retry retires the busy warning.
+                // A different active tab keeps its own status.
+                if i == s.active { s.message = "" }
+                s.tabs[i].path = ""
+                s.tabs[i].selected.clear()
             }
             s.load(jobs)
             jobs.submit(.Volumes)

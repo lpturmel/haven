@@ -26,6 +26,9 @@ pub fn Entry.bytes(e: Entry) -> Option<u64> {
 }
 
 pub struct Listing {
+    // Present only for snapshots sorted by by_name. Tags and byte counts
+    // can change in place without changing the order or folder boundary.
+    natural_split: Option<u64> = .None
     deferred_tags: bool = false
     stamp: i64 = 0
     available: u64 = 0
@@ -80,6 +83,17 @@ priv fn metadata(dir: std.os.DirFd, path: str, name: str) -> Option<Entry> needs
     })
 }
 
+priv fn Listing.sort_entries(mut listing: Listing) {
+    listing.entries.sort_by { a, b => by_name(a, b) }
+    listing.natural_split = .Some(listing.entries.view_of().partition_point { e => e.is_navigable() })
+}
+
+priv fn sorted_listing(move entries: Vec<Entry>) -> Listing {
+    let listing = Listing { entries: move entries }
+    listing.sort_entries()
+    move listing
+}
+
 priv fn read_dir(path: str, show_hidden: bool) -> Listing needs { std.os.Libc } fails { std.os.Errno } {
     let dir = std.os.DirFd.open_dir(path)?
     defer dir.close_quiet()
@@ -90,8 +104,7 @@ priv fn read_dir(path: str, show_hidden: bool) -> Listing needs { std.os.Libc } 
         let .Some(e) = metadata(dir, path, n.name) else { continue }
         if show_hidden || !e.hidden { entries.push(move e) }
     }
-    entries.sort_by { a, b => by_name(a, b) }
-    Listing { entries: move entries }
+    sorted_listing(move entries)
 }
 
 /// Filesystem work. Use Job.List when an event loop is active.
@@ -115,29 +128,51 @@ pub fn dir_stamp(path: str) -> i64 needs { std.sys.Fs } {
 priv const ATTRIBUTES: u32 = 0x80040609
 priv const DATA_LENGTH: u32 = 0x200
 
+// Both listing and recursive size scans request the same common prefix.
+// FSOPT_PACK_INVAL_ATTRS fixes the field positions, but returned masks and
+// the name offset still decide which optional values are safe to read.
+@derive(Copy)
+priv struct BulkRecord {
+    next: u64
+    start: u64
+    end: u64
+    kind: u32
+    has_length: bool
+}
+
+priv fn bulk_record(data: [u8], off: u64, required: u32, fixed: u64) -> Option<BulkRecord> {
+    if off + 4 > data.len() { return .None }
+    let len = std.bytes.load_u32_le(data, off).to_u64()
+    if len < fixed || off + len > data.len() { return .None }
+    let mask = std.bytes.load_u32_le(data, off + 4)
+    if (mask & required) != required { return .None }
+    let offset = 24 + std.bytes.load_u32_le(data, off + 24).to_u64()
+    let size = std.bytes.load_u32_le(data, off + 28).to_u64()
+    if offset < fixed || size < 2 || offset + size > len { return .None }
+    let start = off + offset
+    let end = start + size - 1
+    if data[end] != 0 { return .None }
+    let files = std.bytes.load_u32_le(data, off + 16)
+    .Some(BulkRecord {
+        next: off + len, start, end, kind: std.bytes.load_u32_le(data, off + 32)
+        has_length: (files & DATA_LENGTH) != 0 && offset >= fixed + 8
+    })
+}
+
 priv fn unpack(dir: std.os.DirFd, root: str, data: [u8], count: u64,
     show_hidden: bool, mut out: Vec<Entry>) -> bool needs { std.os.Libc } {
-    let off = 0u64
+    let next = 0u64
     for _ in 0..count {
-        if off + 4 > data.len() { return false }
-        let len = std.bytes.load_u32_le(data, off).to_u64()
-        if len < 72 || off + len > data.len() { return false }
-        let mask = std.bytes.load_u32_le(data, off + 4)
-        if (mask & ATTRIBUTES) != ATTRIBUTES { return false }
-        let offset = 24 + std.bytes.load_u32_le(data, off + 24).to_u64()
-        let size = std.bytes.load_u32_le(data, off + 28).to_u64()
-        if offset < 72 || size < 2 || offset + size > len { return false }
-        let start = off + offset
-        let end = start + size - 1
-        if data[end] != 0 { return false }
+        let off = next
+        let item = bulk_record(data, off, ATTRIBUTES, 72) ?? { return false }
+        next = item.next
         let flags = std.bytes.load_u32_le(data, off + 68)
-        let hidden = data[start] == 46 || (flags & 0x8000) != 0
-        if hidden && !show_hidden { off += len; continue }
-        let name = std.text.from_utf8_slice(data[start..end]) ?? { off += len; continue }
-        let kind = std.bytes.load_u32_le(data, off + 32)
-        let file_flags = std.bytes.load_u32_le(data, off + 16)
-        if kind != 2 && (kind != 1 || (file_flags & DATA_LENGTH) == 0 || offset < 80) {
-            if metadata(dir, root, name) is .Some(item) { out.push(move item) }
+        let hidden = data[item.start] == 46 || (flags & 0x8000) != 0
+        if hidden && !show_hidden { continue }
+        let name = std.text.from_utf8_slice(data[item.start..item.end]) ?? { continue }
+        let kind = item.kind
+        if kind != 2 && (kind != 1 || !item.has_length) {
+            if metadata(dir, root, name) is .Some(entry) { out.push(move entry) }
         } else {
             let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
             let entry = Entry {
@@ -155,7 +190,6 @@ priv fn unpack(dir: std.os.DirFd, root: str, data: [u8], count: u64,
             }
             out.push(move entry)
         }
-        off += len
     }
     true
 }
@@ -172,8 +206,7 @@ priv fn bulk(path: str, show_hidden: bool) -> Option<Listing> needs { std.os.Lib
         if count == 0 { break }
         if !unpack(dir, path, buffer, count.to_u64(), show_hidden, mut entries) { return .None }
     }
-    entries.sort_by { a, b => by_name(a, b) }
-    .Some(Listing { entries: move entries })
+    .Some(sorted_listing(move entries))
 }
 
 pub fn snapshot(path: str, show_hidden: bool) -> Listing needs { std.os.Libc, Darwin, std.sys.Fs } {
@@ -207,7 +240,7 @@ priv fn list_location(path: str, show_hidden: bool) -> Listing needs { std.os.Li
             if item.hidden {
                 item.tags = read_tags(item.path)
                 listing.entries.push(move item)
-                listing.entries.sort_by { a, b => by_name(a, b) }
+                listing.sort_entries()
             }
         }
     }
@@ -242,4 +275,31 @@ test "bulk directory metadata agrees with fstatat for packages and symlinks" {
         assert shown.entries[5].is_package && !shown.entries[5].is_navigable()
         assert shown.available > 0 && shown.stamp > 0
     }
+}
+
+test "bulk records check returned masks, lengths, offsets and terminators before reading" {
+    let record = Vec.zeroed_u8(48)
+    record[0] = 48
+    record[4] = 9
+    record[7] = 128
+    record[17] = 2
+    record[24] = 20
+    record[28] = 2
+    record[32] = 1
+    record[44] = 120
+    let valid = bulk_record(record, 0, SIZE_ATTRIBUTES, 36) ?? { assert false; return }
+    assert valid.start == 44 && valid.end == 45 && valid.next == 48 && valid.has_length
+    assert bulk_record(record, 0, ATTRIBUTES, 72).is_none()
+    assert bulk_record(record, 47, SIZE_ATTRIBUTES, 36).is_none()
+    record[17] = 0
+    let short = bulk_record(record, 0, SIZE_ATTRIBUTES, 36) ?? { assert false; return }
+    assert !short.has_length
+    record[45] = 120
+    assert bulk_record(record, 0, SIZE_ATTRIBUTES, 36).is_none()
+    record[45] = 0
+    record[24] = 25
+    assert bulk_record(record, 0, SIZE_ATTRIBUTES, 36).is_none()
+    record[24] = 20
+    record[4] = 1
+    assert bulk_record(record, 0, SIZE_ATTRIBUTES, 36).is_none()
 }

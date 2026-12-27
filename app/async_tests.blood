@@ -210,3 +210,24 @@ test "selection byte totals follow ranges, holes, added rows and sort order" {
     s.tabs[0].selected.all(4)
     assert s.selected_bytes()==28
 }
+
+test "a successful eject retry clears the busy warning only when the active tab goes Home" {
+    provide { haven_files.Darwin } {
+        let jobs = haven_files.Jobs.at("/sample", "")
+        let mount = "/Volumes/Test"
+        let s = restore(haven_files.AppState {}, "/sample", [mount.clone(), "$mount/sub", "/Volumes/Test2"])
+        s.switch(1)
+        s.receive(jobs, .Error("Cannot eject $mount because it's in use by another app"))
+        assert s.message.contains("in use by another app")
+        s.receive(jobs, .Ejected(mount.clone()))
+        assert s.tabs[0].path.is_empty() && s.tabs[1].path.is_empty() && s.message.is_empty()
+        assert s.tabs[2].path == "/Volumes/Test2"
+        s.switch(2)
+        s.tabs[0].path = mount.clone()
+        s.message = "Current status"
+        s.receive(jobs, .Ejected(mount.clone()))
+        assert s.tabs[0].path.is_empty() && s.message == "Current status"
+        jobs.stop()
+        jobs.release()
+    }
+}

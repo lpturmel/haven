@@ -8,9 +8,30 @@ pub struct FuzzyMatch {
     score: i64
 }
 
+priv enum Pattern {
+    Literal(str)
+    Suffix(str)
+    Glob(str)
+}
+
+priv fn pattern_for(move pattern: str, anchored: bool) -> Pattern {
+    // A leading star on a basename never crosses a path separator. Leave
+    // escapes, character classes and path globs to Darwin's fnmatch.
+    let suffix = !anchored && pattern.starts_with("*")
+    let first = if suffix { 1u64 } else { 0u64 }
+    for i in first..pattern.len() {
+        match pattern.byte(i) {
+            // *, ?, [ and backslash
+            42 | 63 | 91 | 92 => { return .Glob(move pattern) }
+            _ => {}
+        }
+    }
+    if suffix { .Suffix(pattern[1..pattern.len()].clone()) } else { .Literal(move pattern) }
+}
+
 priv struct Ignore {
     base: str
-    pattern: str
+    pattern: Pattern
     folder: bool
     include: bool
     anchored: bool
@@ -36,7 +57,7 @@ priv fn read_rules(mut rules: Vec<Ignore>, path: str, rel: str) needs { std.sys.
         if pattern.starts_with("/") { pattern = pattern.strip_prefix("/") ?? "" }
         if pattern.starts_with("**/") { pattern = pattern.strip_prefix("**/") ?? "" }
         if pattern.is_empty() { continue }
-        rules.push(Ignore { base: rel.clone(), pattern: move pattern, include, folder, anchored })
+        rules.push(Ignore { base: rel.clone(), pattern: pattern_for(move pattern, anchored), include, folder, anchored })
     }
 }
 
@@ -45,6 +66,14 @@ priv fn glob(pattern: str, text: str, flags: i32) -> bool needs { Darwin } {
         let p = std.ffi.CStr.from_str(pattern) ?? { return false }
         let path = std.ffi.CStr.from_str(text) ?? { return false }
         Darwin.match_path(p, path, flags) == 0
+    }
+}
+
+priv fn Pattern.matches(pattern: Pattern, text: str, flags: i32) -> bool needs { Darwin } {
+    match pattern {
+        .Literal(value) => text == value
+        .Suffix(value) => text.ends_with(value)
+        .Glob(value) => glob(value, text, flags)
     }
 }
 
@@ -57,8 +86,8 @@ priv fn ignored(rules: [Ignore], rel: str, name: str, folder: bool) -> bool need
         if rule.anchored {
             let start = if rule.base.is_empty() { 0u64 } else { rule.base.len() + 1 }
             if start > rel.len() { continue }
-            if glob(rule.pattern, rel[start..rel.len()], 2) { return !rule.include }
-        } else if glob(rule.pattern, name, 0) { return !rule.include }
+            if rule.pattern.matches(rel[start..rel.len()], 2) { return !rule.include }
+        } else if rule.pattern.matches(name, 0) { return !rule.include }
     }
     false
 }
@@ -127,12 +156,14 @@ priv fn find_paths(root: str, query: str, show_hidden: bool, gitignore: bool,
             let folder = item.kind is .Dir
             if folder && skip_dir(item.name) { continue }
             let rel = if frame.rel.is_empty() { item.name.clone() } else { join(frame.rel, item.name) }
-            if ignored(rules, rel, item.name, folder) { continue }
+            // A directory may contain matches even when its own path does not.
             if folder {
+                if ignored(rules, rel, item.name, true) { continue }
                 stack.push(Frame { path: join(frame.path, item.name), rel: rel.clone(), depth: rules.len() })
             }
             let .Some(score) = score_path(rel, query, sensitive, mut indices) else { continue }
             if out.len() >= 200 && score < out[199].score { continue }
+            if !folder && ignored(rules, rel, item.name, false) { continue }
             let candidate = FuzzyMatch {
                 path: join(frame.path, item.name)
                 rel: move rel
@@ -146,26 +177,73 @@ priv fn find_paths(root: str, query: str, show_hidden: bool, gitignore: bool,
     move out
 }
 
-priv fn folder_size(path: str, id: u64, current: std.sync.Atomic<u64>) -> Option<u64> needs { std.os.Libc } {
+// Request only names, vnode types and logical data lengths. Decode and
+// allocate paths only for subdirectories. Reuse one buffer for the whole tree.
+priv const SIZE_ATTRIBUTES: u32 = 0x80000009
+
+priv fn bulk_size(root: str, mut stack: Vec<str>, mut buffer: [u8], id: u64,
+    current: std.sync.Atomic<u64>) -> Option<u64> needs { std.os.Libc, Darwin } {
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { return .None }
+    defer dir.close_quiet()
+    let attrs = [5u32, SIZE_ATTRIBUTES, 0, 0, DATA_LENGTH, 0]
+    let total = 0u64
+    loop {
+        if current.load(.Acquire) != id { return .None }
+        let count = Darwin.scan(dir.raw_fd(), attrs, mut buffer, 8)
+        if count < 0 { return .None }
+        if count == 0 { return .Some(total) }
+        let off = 0u64
+        for _ in 0..count.to_u64() {
+            let item = bulk_record(buffer, off, SIZE_ATTRIBUTES, 36) ?? { return .None }
+            if item.kind == 1 {
+                if !item.has_length { return .None }
+                let size = std.bytes.load_u64_le(buffer, off + 36)
+                total += std.num.min(size, std.u64.MAX - total)
+            } else if item.kind == 2 {
+                let name = std.text.from_utf8_slice(buffer[item.start..item.end]) ?? { return .None }
+                stack.push(join(root, name))
+            }
+            off = item.next
+        }
+    }
+}
+
+priv fn stat_size(root: str, mut stack: Vec<str>, id: u64,
+    current: std.sync.Atomic<u64>) -> Option<u64> needs { std.os.Libc } {
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { return .None }
+    defer dir.close_quiet()
+    let entries = dir.list_dir() ?? { return .None }
+    let total = 0u64
+    for item in entries {
+        if current.load(.Relaxed) != id { return .None }
+        if item.kind is .Symlink { continue }
+        let st = dir.fstatat(item.name, std.os.AT_SYMLINK_NOFOLLOW) ?? { return .None }
+        let mode = std.sys.stat_mode(st) & 0xf000
+        if mode == 0x4000 { stack.push(join(root, item.name)) }
+        if mode == 0x8000 {
+            let size = std.sys.stat_size(st)
+            if size > 0 { total += std.num.min(size.to_u64(), std.u64.MAX - total) }
+        }
+    }
+    .Some(total)
+}
+
+priv fn folder_size(path: str, id: u64, current: std.sync.Atomic<u64>) -> Option<u64> needs { std.os.Libc, Darwin } {
     let total = 0u64
     let stack: Vec<str> = [path.clone()]
+    let buffer = Vec.zeroed_u8(65536)
     while !stack.is_empty() {
         if current.load(.Acquire) != id { return .None }
         let root = stack.pop() ?? { break }
-        let dir = std.os.DirFd.open_dir_nofollow(root) ?? { return .None }
-        defer dir.close_quiet()
-        let entries = dir.list_dir() ?? { return .None }
-        for item in entries {
-            if current.load(.Relaxed) != id { return .None }
-            if item.kind is .Symlink { continue }
-            let st = dir.fstatat(item.name, std.os.AT_SYMLINK_NOFOLLOW) ?? { return .None }
-            let mode = std.sys.stat_mode(st) & 0xf000
-            if mode == 0x4000 { stack.push(join(root, item.name)) }
-            if mode == 0x8000 {
-                let size = std.sys.stat_size(st)
-                if size > 0 { total += std.num.min(size.to_u64(), std.u64.MAX - total) }
-            }
+        let mark = stack.len()
+        let bytes = bulk_size(root, mut stack, mut buffer, id, current) ?? {
+            if current.load(.Acquire) != id { return .None }
+            // A short or unsupported batch may already have queued children.
+            // Discard that directory's work and retry from a fresh descriptor.
+            stack.truncate(mark)
+            stat_size(root, mut stack, id, current) ?? { return .None }
         }
+        total += std.num.min(bytes, std.u64.MAX - total)
     }
     .Some(total)
 }
@@ -192,7 +270,7 @@ test "fuzzy scans honor nested ignores, hidden entries and cancellation" {
 }
 
 test "bundle sizes include hidden resources and nested apps, never link targets" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
         let dir = std.r#test.TempDir.new() ?? { assert false; return }
         defer dir.close_quiet()
         let app = join(dir.path(), "Sample.app")
@@ -206,5 +284,66 @@ test "bundle sizes include hidden resources and nested apps, never link targets"
         assert folder_size(app, 9, current) == .Some(8)
         assert folder_size(app, 8, current).is_none()
         assert folder_size(join(app, "missing"), 9, current).is_none()
+    }
+}
+
+test "size batches agree with nofollow stat over many records and skip link targets" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let child = join(root, "données")
+        std.sys.Fs.make_dir_all(child) ?? { assert false }
+        std.sys.write_text(join(child, ".hidden"), "123") ?? { assert false }
+        std.os.symlink(child, join(root, "shortcut")) ?? { assert false }
+        std.os.symlink(join(child, ".hidden"), join(root, "file link")) ?? { assert false }
+        for i in 0..32 {
+            let file = std.sys.Fs.open(join(root, "entry-$i"), .CreateNew) ?? { assert false; return }
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, "abcde") ?? { assert false }
+        }
+        let token = std.sync.Atomic.new<u64>(7)
+        let fast: Vec<str> = []
+        let slow: Vec<str> = []
+        let buffer = Vec.zeroed_u8(512)
+        assert bulk_size(root, mut fast, mut buffer, 7, token) == .Some(160)
+        assert stat_size(root, mut slow, 7, token) == .Some(160)
+        assert fast == slow && fast == [child.clone()]
+        assert folder_size(root, 7, token) == .Some(163)
+        assert bulk_size(root, mut fast, mut buffer, 8, token).is_none()
+        assert folder_size(join(root, "shortcut"), 7, token).is_none()
+    }
+}
+
+test "ignore rules match Darwin for literals, suffixes, escapes and path globs" {
+    provide { Darwin } {
+        for pattern in ["notes", "*.txt", "*", "*.é", "a?b", "[ab]*", r"\*.txt", "sub/*.txt"] {
+            for text in ["notes", "*.txt", "abc", "aab", "été.é", "é.txt", "sub/inner/a.txt", "sub/b.txt"] {
+                for anchored in [false, true] {
+                    let compiled = pattern_for(pattern.clone(), anchored)
+                    let flags = if anchored { 2i32 } else { 0i32 }
+                    assert compiled.matches(text, flags) == glob(pattern, text, flags)
+                }
+            }
+        }
+    }
+}
+
+test "query pruning visits unmatched ancestors and honors the last nested rule" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.Fs.make_dir_all(join(root, "sub")) ?? { assert false }
+        std.sys.Fs.make_dir_all(join(root, "ignored")) ?? { assert false }
+        std.sys.write_text(join(root, ".gitignore"), "*.tmp\nignored/\n") ?? { assert false }
+        std.sys.write_text(join(root, "sub/.ignore"), "!keep.tmp\n/k?ep[2].txt\n") ?? { assert false }
+        for file in ["sub/keep.tmp", "sub/keep2.txt", "sub/keep3.tmp", "ignored/keep.txt"] {
+            std.sys.write_text(join(root, file), "x") ?? { assert false }
+        }
+        let token = std.sync.Atomic.new<u64>(1)
+        let found = find_paths(root, "keep", false, true, 1, token)
+        assert found.len() == 1 && found[0].rel == "sub/keep.tmp"
+        assert find_paths(root, "keep", false, false, 1, token).len() == 4
     }
 }

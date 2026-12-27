@@ -1,0 +1,10 @@
+Package {
+    name: "haven_browse_perf"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "haven", source: .Path { path: "../app" }, allow_ffi: true }
+        Dep { name: "haven_files", source: .Path { path: "../files" }, allow_ffi: true }
+        Dep { name: "hemlock.native", source: .Path { path: "../target/hemlock/native" }, allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

@@ -519,3 +519,66 @@ test "Show in Finder preserves the selection while refreshing or restoring a tab
     jobs.stop()
     jobs.release()
 }
+
+test "filter edits keep sorted rows and selection through narrowing, backspace, replacement and refresh" {
+    provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let focus = haven_files.join(root, "alpha2.txt")
+        std.sys.write_text(focus, "12345") ?? { assert false }
+        std.sys.write_text(haven_files.join(root, "ALPHA10.txt"), "123") ?? { assert false }
+        std.sys.write_text(haven_files.join(root, "beta.txt"), "1234567") ?? { assert false }
+        let jobs = haven_files.Jobs.at(root, "")
+        let d = Driver { s:restore(haven_files.AppState { preview_visible:false }, root, [root.clone()]) }
+        scope {
+            let worker = fork { jobs.serve() }
+            d.s.load(jobs)
+            d.reloaded(jobs)
+            d.s.action(jobs, .Order(2), hemlock.native.Window.empty(), false)
+            assert d.s.order == [2u32, 0, 1]
+            d.s.select(jobs, 1, .Only)
+            d.cmd(jobs, 3)
+            d.type_text(jobs, "ALP")
+            assert d.s.order == [0u32, 1]
+            d.type_text(jobs, "ha2")
+            assert d.s.order == [0u32] && d.s.selected_paths() == [focus.clone()]
+            d.key(jobs, 51)
+            assert d.s.order == [0u32, 1] && d.s.selected_paths() == [focus.clone()]
+            d.key(jobs, 53)
+            assert d.s.order == [2u32, 0, 1] && d.s.tabs[0].selected.cursor == .Some(1)
+            d.cmd(jobs, 3)
+            d.type_text(jobs, "alpha")
+            d.cmd(jobs, 0)
+            d.type_text(jobs, "beta")
+            assert d.s.order == [2u32] && d.s.selected_paths().is_empty()
+            std.sys.write_text(haven_files.join(root, "gamma.txt"), "12345678") ?? { assert false }
+            d.s.refresh(jobs)
+            d.reloaded(jobs)
+            assert d.s.order == [2u32]
+            d.key(jobs, 53)
+            assert d.s.order == [3u32, 2, 0, 1]
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        jobs.release()
+    }
+}
+
+test "a size reply while filtering invalidates the previously sorted row IDs" {
+    let jobs = haven_files.Jobs.at("/sample", "")
+    let s = restore(haven_files.AppState { preview_visible:false }, "/sample", ["/sample"])
+    s.tabs[0].sort.click("Size", false)
+    s.accept(0, haven_files.Listing { entries:[
+        haven_files.Entry { name:"Sample.app", is_package:true, is_dir:true, ext:"app" }
+        haven_files.Entry { name:"Note.txt", size:5 }
+    ] })
+    assert s.order == [1u32, 0]
+    s.refilter("note")
+    s.queue_sizes(jobs, false)
+    s.receive_size(jobs, 0, 0, .Some(12))
+    s.refilter("")
+    assert s.order == [0u32, 1]
+    jobs.stop()
+    jobs.release()
+}

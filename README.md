@@ -35,9 +35,12 @@ iconutil -c icns -o assets/AppIcon.icns AppIcon.iconset && rm -r AppIcon.iconset
 ```bash
 factory/checks.sh
 scripts/blood.sh run --release haven_file_perf.main
+scripts/browse-bench.sh
 scripts/metal-bench.sh
 VISUAL_WINDOW_ONLY=1 PROFILE=release scripts/visual-check.sh
 ```
+
+The [browsing benchmark](docs/BROWSING.md) times the workspace and file workers in a temporary project with 20,000 files. It uses the packaged app’s release flags.
 
 The frame benchmark needs a Metal device. It compares every byte of the offscreen CPU and GPU frames, reports completed frame times, and exits with an error on any difference.
 
