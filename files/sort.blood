@@ -93,6 +93,29 @@ pub fn compare(a: Entry, b: Entry, spec: SortSpec) -> Ordering {
     std.text.cmp(a.sort_key, b.sort_key)
 }
 
+// Compare at most the typed prefix. Lowercase can change a character's byte
+// length, so walk the two UTF-8 strings independently.
+pub fn Entry.starts_folded(e: Entry, lower: str) -> bool {
+    let n = lower.len()
+    if n == 0 { return true }
+    if e.name.is_empty() { return false }
+    if e.name.byte(0) < 128 {
+        if std.text.ascii_lower(e.name.byte(0)) != lower.byte(0) { return false }
+        if n == 1 { return true }
+        if n <= e.name.len() && e.name.is_char_boundary(n) && std.text.is_ascii(e.name[0..n]) {
+            return std.text.eq_ignore_ascii_case(e.name[0..n], lower)
+        }
+    }
+    let at = 0u64
+    for c in e.name.chars() {
+        if at == n { return true }
+        let target = std.text.decode_char(lower, at)
+        if std.text.lower_char(c) != target.c { return false }
+        at += target.len
+    }
+    at == n
+}
+
 priv fn contains_folded(name: str, lower: str) -> bool {
     if !std.text.is_ascii(name) || !std.text.is_ascii(lower) {
         return std.text.lower(name).contains(lower)
@@ -259,4 +282,23 @@ test "snapshot projections match the comparator with tied names, folders, filter
     compound.click("Size", false)
     compound.click("Kind", true)
     assert listing.project(compound, "2") == project(listing.entries, compound, "2")
+}
+
+// Guard the per-row cost without instrumenting the release matcher.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_prefix(entry: Entry, lower: str) -> bool {
+    entry.starts_folded(lower)
+}
+
+test "type selection agrees with lowercase prefix matching at Unicode boundaries" {
+    for name in ["", "r", "REport 200.TXT", "résumé", "Aİtem", "İmage", "Kelvin", "ẞa", "ΔΕΛΤΑ", "文件", "𐐀abc", "⭐️"] {
+        let entry = Entry { name:name.clone() }
+        let folded = std.text.lower(name)
+        for prefix in ["", "r", "re", "ré", "REPort 200.", "a", "ai", "ait", "i", "im", "kel", "ßa", "δε", "文", "𐐨a", "⭐️", "longer than a filename"] {
+            let needle = std.text.lower(prefix)
+            assert check_prefix(entry, needle) == folded.starts_with(needle)
+        }
+        assert entry.starts_folded(folded)
+        assert !entry.starts_folded("$folded!")
+    }
 }

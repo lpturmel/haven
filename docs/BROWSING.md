@@ -2,6 +2,19 @@
 
 Run `scripts/browse-bench.sh` on macOS to measure Haven’s workspace and filesystem workers. It uses the same Blood flags as the bundled app (`--release --opt z --lto full`). It creates a temporary folder with 20,000 small files across eight extensions and a hidden `.gitignore`, warms up once, and reports medians over nine passes. Each pass checks the results, including the number of matching rows, excluded files and total bytes.
 
+## Type to select in a file list
+
+These measurements use the same 20,000-file fixture with previews off. The benchmark sends one key at a time through the workspace, checks the selected row and clears the selection between queries. It measures keyboard handling and scrolling calculations, excluding typing delays and drawing.
+
+| Input | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Type `Report 19999` to select the last row | 921 µs | 192 µs | 4.80× |
+| Type `z` with no matching filename | 924 µs | 61 µs | 15.15× |
+
+Each cell is the median of five nine-pass medians with alternating build order on Apple silicon using Blood 0.0.22. Both versions used the [same starting point](https://github.com/lpturmel/haven/commit/cb3422b02d3d75ed2e62d1ab976985cd9c617051) and benchmark code. Only the prefix matcher changed. To repeat the comparison on the merged release, copy `browse/main.blood` into a checkout of `f80a9e5` and run `scripts/browse-bench.sh` in both checkouts.
+
+The old matcher lowercased each full filename as it searched. The new one checks the first byte of an ASCII name first and compares only the typed prefix. It compares Unicode characters individually because a character can change its byte length when lowercased. A test enforces zero heap allocations and buffer copies per filename comparison.
+
 ## Path completion
 
 Compared with [49e14da](https://github.com/lpturmel/haven/commit/49e14da), using the same benchmark and release flags on both builds. Each value is the median of three nine-pass medians with alternating run order on the same Apple silicon Mac with Blood 0.0.22. The filesystem cache was warm. Each pass first requests suggestions in an empty directory so the worker has to read the 20,000 names again.
