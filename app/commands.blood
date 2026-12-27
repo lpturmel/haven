@@ -427,7 +427,7 @@ fn Workspace.type_select(mut s:Workspace,jobs:haven_files.Jobs,text:str) {
     for offset in 0..n {
         let i=(start+offset)%n
         let row=s.order[i].to_u64()
-        if std.text.lower(s.listing.entries[row].name).starts_with(s.typeahead) {
+        if s.listing.entries[row].starts_folded(s.typeahead) {
             s.select(jobs,i.to_u32(),.Only)
             s.reveal_row()
             return

@@ -624,3 +624,38 @@ test "a size reply while filtering invalidates the previously sorted row IDs" {
     jobs.stop()
     jobs.release()
 }
+
+test "typing follows display order, cycles and scrolls to the selected row" {
+    provide { hemlock.native.Mac } {
+        let s = restore(haven_files.AppState { preview_visible:false }, "/sample", ["/sample"])
+        let jobs = haven_files.Jobs.at("/sample", "")
+        let d = Driver { s:move s }
+        let listing = haven_files.Listing {}
+        for name in ["alpha", "beta", "Alpine", "İmage", "Äpfel"] {
+            listing.entries.push(haven_files.Entry { name:name.clone(), path:"/sample/$name" })
+        }
+        d.s.accept(0, move listing)
+        // Simulate a reordered projection that filters out beta.
+        d.s.order = [2u32, 4u32, 3u32, 0u32]
+        d.s.rows_height = 60.0
+        d.type_text(jobs, "A")
+        assert d.s.selected_paths() == ["/sample/Alpine"]
+        d.type_text(jobs, "a")
+        assert d.s.selected_paths() == ["/sample/alpha"] && d.s.tabs[0].offset > 0.0
+        d.type_text(jobs, "a")
+        assert d.s.selected_paths() == ["/sample/Alpine"] && d.s.tabs[0].offset == 0.0
+        d.type_text(jobs, "lph")
+        assert d.s.selected_paths() == ["/sample/alpha"]
+        d.key(jobs, 53)
+        d.type_text(jobs, "b")
+        assert d.s.tabs[0].selected.count == 0
+        d.key(jobs, 53)
+        d.type_text(jobs, "im")
+        assert d.s.selected_paths() == ["/sample/İmage"]
+        d.key(jobs, 53)
+        d.type_text(jobs, "ä")
+        assert d.s.selected_paths() == ["/sample/Äpfel"]
+        jobs.stop()
+        jobs.release()
+    }
+}

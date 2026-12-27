@@ -50,6 +50,9 @@ pub fn main() -> u8 {
         let completions: Vec<u64> = []
         let typing: Vec<u64> = []
         let query = "Report 12345"
+        let typed: Vec<u64> = []
+        let misses: Vec<u64> = []
+        let target = "Report 19999"
         let totals: Vec<u64> = []
         scope {
             let worker = fork { jobs.serve() }
@@ -81,6 +84,19 @@ pub fn main() -> u8 {
                 s.action(jobs, .Order(0), win, false)
                 names.push(std.perf.now_ns() - start)
                 check_result(s.order[0] == 0 && s.order[19999] == 19999)
+                // Type directly into the list, without an open editor.
+                start = std.perf.now_ns()
+                for i in 0..target.len() {
+                    s.key(jobs, hemlock.native.Event { kind:10, text:target[i..i+1].clone() }, win, false)
+                }
+                typed.push(std.perf.now_ns() - start)
+                check_result(s.tabs[s.active].selected.cursor == .Some(19999))
+                s.key(jobs, hemlock.native.Event { kind:10, key:53 }, win, false)
+                start = std.perf.now_ns()
+                s.key(jobs, hemlock.native.Event { kind:10, text:"z" }, win, false)
+                misses.push(std.perf.now_ns() - start)
+                check_result(s.typeahead == "z" && s.tabs[s.active].selected.count == 0)
+                s.key(jobs, hemlock.native.Event { kind:10, key:53 }, win, false)
                 // Start in a different directory. Time the first read separately
                 // from refining the same prefix, waiting for every worker reply.
                 let id = run * 100
@@ -117,6 +133,8 @@ pub fn main() -> u8 {
         report_times("Sort by kind", move kinds)
         report_times("Filter 1 → 12 → 123 → clear by kind", move filters)
         report_times("Sort by name", move names)
+        report_times("Type to select Report 19999", move typed)
+        report_times("Type a missing initial", move misses)
         report_times("Complete Rep (first read)", move completions)
         report_times("Refine Rep → Report 12345 (9 edits)", move typing)
         report_times("Fuzzy find r123 with ignore rules", move searches)
