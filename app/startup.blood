@@ -17,6 +17,12 @@ fn initial_workspace(jobs:haven_files.Jobs, move saved:Option<haven_files.Reply>
     s.settings = (std.os.env("HAVEN_OPEN_SETTINGS") ?? "")=="1"
     if std.sys.Env.var("HAVEN_FONT_SMOOTHING") is .Some(value) { s.prefs.font_smoothing = value=="1" }
     s.load(jobs)
+    // Open a populated path field for repeatable dropdown captures.
+    if std.sys.Env.var("HAVEN_PATH_INPUT") is .Some(query) {
+        s.field = .Path
+        s.editor = hemlock.Editor.new(query)
+        s.edited(jobs)
+    }
     move s
 }
 

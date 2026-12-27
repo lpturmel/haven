@@ -11,10 +11,19 @@ priv fn report_times(label: str, move samples: Vec<u64>) needs { std.sys.Stdio }
 
 priv fn check_result(valid: bool) { assert valid }
 
+priv fn request(jobs: haven_files.Jobs, id: u64, cwd: str, input: str) -> Vec<haven_files.Candidate> {
+    jobs.submit(.Complete { id, input:input.clone(), cwd:cwd.clone(), show_hidden:false })
+    let .Some(.Completed { id:reply, candidates, .. }) = jobs.wait() else { assert false; return [] }
+    check_result(id == reply)
+    move candidates
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, haven_files.Darwin, hemlock.native.Mac, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new() ?? { return 1 }
         defer dir.close_quiet()
+        let empty = std.r#test.TempDir.new() ?? { return 1 }
+        defer empty.close_quiet()
         let root = dir.path()
         let extensions = ["txt", "rs", "json", "png", "pdf", "zip", "md", "csv"]
         let rules = "*.o\n*.log\n*.bak\n*.tmp\n*.swp\n.DS_Store\n.env\nbuild/\ndist/\n*.zip\n"
@@ -39,6 +48,8 @@ pub fn main() -> u8 {
         let names: Vec<u64> = []
         let searches: Vec<u64> = []
         let completions: Vec<u64> = []
+        let typing: Vec<u64> = []
+        let query = "Report 12345"
         let totals: Vec<u64> = []
         scope {
             let worker = fork { jobs.serve() }
@@ -70,11 +81,21 @@ pub fn main() -> u8 {
                 s.action(jobs, .Order(0), win, false)
                 names.push(std.perf.now_ns() - start)
                 check_result(s.order[0] == 0 && s.order[19999] == 19999)
+                // Start in a different directory. Time the first read separately
+                // from refining the same prefix, waiting for every worker reply.
+                let id = run * 100
+                check_result(request(jobs, id, empty.path(), "Rep").is_empty())
                 start = std.perf.now_ns()
-                jobs.submit(.Complete { id:run, input:"Rep", cwd:root.clone(), show_hidden:false })
-                let .Some(.Completed { candidates, .. }) = jobs.wait() else { break }
+                let candidates = request(jobs, id + 1, root, "Rep")
                 completions.push(std.perf.now_ns() - start)
                 check_result(candidates.len() == 64 && candidates[0].name == "Report 0.txt")
+                start = std.perf.now_ns()
+                for end in 4..=query.len() {
+                    let rows = request(jobs, id + end, root, query[0..end])
+                    check_result(!rows.is_empty() && rows[0].name.starts_with(query[0..end]))
+                    if end == query.len() { check_result(rows.len() == 1 && rows[0].name == "Report 12345.rs") }
+                }
+                typing.push(std.perf.now_ns() - start)
                 start = std.perf.now_ns()
                 jobs.submit(.Find { id:run, root:root.clone(), query:"r123", show_hidden:false, respect_gitignore:true })
                 let .Some(.Found { matches, .. }) = jobs.wait() else { break }
@@ -96,7 +117,8 @@ pub fn main() -> u8 {
         report_times("Sort by kind", move kinds)
         report_times("Filter 1 → 12 → 123 → clear by kind", move filters)
         report_times("Sort by name", move names)
-        report_times("Complete Rep", move completions)
+        report_times("Complete Rep (first read)", move completions)
+        report_times("Refine Rep → Report 12345 (9 edits)", move typing)
         report_times("Fuzzy find r123 with ignore rules", move searches)
         report_times("Calculate folder size", move totals)
         0u8

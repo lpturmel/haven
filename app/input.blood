@@ -46,6 +46,7 @@ fn Workspace.dismiss(mut s:Workspace,jobs:haven_files.Jobs) {
         s.bulk = BulkDialog {}
     }
     if s.field == .Search { jobs.cancel_find(); s.matches.clear() }
+    if s.field == .Path { jobs.cancel_completion(); s.path_reply = .Ready(.None) }
     if s.field == .Tags { s.tag_edit=TagEdit {} }
     if s.field == .Filter {
         s.editor = hemlock.Editor {}
@@ -77,18 +78,18 @@ fn Workspace.type_key(mut s:Workspace,jobs:haven_files.Jobs,e:hemlock.native.Eve
         return
     }
     if k==36 || k==76 {
+        if s.field==.Path && (s.path_reply is .Tab || s.path_reply is .TabEnter) {
+            s.path_reply = .TabEnter
+            return
+        }
         if !s.menu.is_empty() || s.field==.Palette || s.field==.Search { s.choose(jobs,s.highlighted,win) }
         else if s.field==.Path && s.highlighted>0 { s.choose(jobs,s.highlighted,win); s.confirm(jobs) }
         else { s.confirm(jobs) }
         return
     }
     if k==48 {
-        if s.field==.Path {
-            if haven_files.tab_completion(s.editor.text,s.completions) is .Some(value) {
-                s.editor=hemlock.Editor.new(value)
-                s.edited(jobs)
-            }
-        } else if s.field==.Terminal { s.edit(jobs,.Editor) }
+        if s.field==.Path { s.complete_path(jobs) }
+        else if s.field==.Terminal { s.edit(jobs,.Editor) }
         else if s.field==.Editor { s.edit(jobs,.Terminal) }
         return
     }

@@ -55,62 +55,206 @@ priv fn subsequence(query: str, name: str) -> bool {
     at == query.len()
 }
 
-priv fn candidate_before(a: Candidate, b: Candidate) -> bool {
-    if a.rank != b.rank { return a.rank < b.rank }
-    if a.is_dir != b.is_dir { return a.is_dir }
-    std.text.lower(a.name) < std.text.lower(b.name)
+// Keep one directory on the ordered worker, only during a burst of typing.
+// Reopen it on each edit to check access and identity. A link's target may
+// change without touching its parent, so only cache the link itself.
+priv struct CompletionCache {
+    path: str = ""
+    stamp: Option<std.sys.Stat> = .None
+    expires: u64 = 0
+    entries: Vec<std.sys.DirEntry> = []
+    folded: Vec<str> = []
 }
 
-pub fn complete(input: str, cwd: str, home: str, show_hidden: bool, limit: u64) -> Vec<Candidate> needs { std.sys.Fs } {
-    if input == "~" { return [Candidate { replacement: "~/", name: "~", is_dir: true }] }
-    let prefix = if input.contains("/") { (std.text.rfind(input, "/") ?? 0u64) + 1 } else { 0u64 }
-    let head = input[0..prefix]
-    let needle = std.text.lower(input[prefix..input.len()])
-    let dir = if head.is_empty() { cwd.clone() } else { expand(head, cwd, home) }
-    let out: Vec<Candidate> = []
-    if dir.is_empty() || limit == 0 { return [] }
-    for item in std.sys.Fs.list(dir) ?? [] {
-        if item.name.starts_with(".") && !show_hidden && !needle.starts_with(".") { continue }
-        let text = std.text.lower(item.name)
-        let rank = if text.starts_with(needle) { 0u8 } else if text.contains(needle) { 1u8 }
-            else if subsequence(needle, text) { 2u8 } else { continue }
+priv fn CompletionCache.read(mut cache: CompletionCache, dir: std.os.DirFd, path: str) -> bool needs { std.os.Libc } {
+    let stamp = (try dir.borrow().fstat()).ok().map { move st => std.sys.stat_meta(st) }
+    let now = std.perf.now_ns()
+    if now < cache.expires && path == cache.path && stamp.is_some() && stamp == cache.stamp { return true }
+    cache = CompletionCache {}
+    let entries = dir.list_dir() ?? { return false }
+    let folded = Vec.with_capacity<str>(entries.len())
+    let bytes = 0u64
+    for item in entries {
+        bytes += item.name.len()
+        folded.push(std.text.lower(item.name))
+    }
+    if stamp.is_some() && entries.len() <= 32768 && bytes <= 2097152 {
+        cache.path = path.clone()
+        cache.stamp = stamp
+        cache.expires = now + 2000000000
+    }
+    cache.entries = move entries
+    cache.folded = move folded
+    true
+}
+
+@derive(Copy)
+priv struct Ranked {
+    row: u64
+    folder: bool
+    rank: u8
+}
+
+priv fn CompletionCache.before(cache: CompletionCache, a: Ranked, b: Ranked) -> bool {
+    if a.rank != b.rank { return a.rank < b.rank }
+    if a.folder != b.folder { return a.folder }
+    let order = std.text.cmp(cache.folded[a.row], cache.folded[b.row])
+    if order != .Equal { return order == .Less }
+    // Preserve raw filename order for case-insensitive ties.
+    cache.entries[a.row].name < cache.entries[b.row].name
+}
+
+priv fn CompletionCache.matches(cache: CompletionCache, dir: std.os.DirFd, head: str, query: str,
+    show_hidden: bool, limit: u64, id: u64, latest: std.sync.Atomic<u64>)
+    -> (Vec<Candidate>, Option<str>) needs { std.os.Libc } {
+    let needle = std.text.lower(query)
+    let hide = !show_hidden && !needle.starts_with(".")
+    let best: Vec<Ranked> = []
+    let first = 0u64
+    let common = 0u64
+    let prefixes = 0u64
+    for i in 0..cache.entries.len() {
+        if i % 128 == 0 && id != latest.load(.Relaxed) { return ([], .None) }
+        let item = cache.entries[i]
+        if hide && item.name.starts_with(".") { continue }
+        let text = cache.folded[i]
+        let rank = if text.starts_with(needle) { 0u8 }
+            else if prefixes >= limit || text.len() < needle.len() || !subsequence(needle, text) { continue }
+            else if text.contains(needle) { 1u8 } else { 2u8 }
         let folder = item.kind is .Dir
         if item.kind is .Symlink {
-            let target = std.sys.Fs.stat(join(dir, item.name)) ?? { continue }
-            folder = target.kind is .Dir
+            let target = dir.fstatat(item.name, 0) ?? { continue }
+            folder = (std.sys.stat_mode(target) & 0xf000) == 0x4000
         }
-        let replacement = if folder { "$head${item.name}/" } else { "$head${item.name}" }
-        out.insert_top_k(Candidate { replacement: move replacement, name: item.name.clone(), is_dir: folder, rank }, limit) {
-            a, b => candidate_before(a, b)
+        // Tab must consider every prefix, even ones past the dropdown limit.
+        if rank == 0 {
+            if prefixes == 0 {
+                first = i
+                common = item.name.len()
+            } else if common > query.len() {
+                let name = cache.entries[first].name
+                let at = 0u64
+                while at < common && at < item.name.len() && name.byte(at) == item.name.byte(at) { at += 1 }
+                common = at
+            }
+            prefixes += 1
         }
+        best.insert_top_k(Ranked { row:i, folder, rank }, limit) { a, b => cache.before(a, b) }
     }
-    move out
+    // Only materialize replacement paths for the rows we will send to the UI.
+    let out = Vec.with_capacity<Candidate>(best.len())
+    for hit in best {
+        let name = cache.entries[hit.row].name
+        let replacement = if hit.folder { "$head$name/" } else { "$head$name" }
+        out.push(Candidate { replacement:move replacement, name:name.clone(), is_dir:hit.folder, rank:hit.rank })
+    }
+    let tab: Option<str> = .None
+    if prefixes == 1 { tab = .Some(out[0].replacement.clone()) }
+    else if prefixes > 1 && common > query.len() {
+        let name = cache.entries[first].name
+        let end = name.floor_char_boundary(common)
+        if end > query.len() { tab = .Some("$head${name[0..end]}") }
+    }
+    (move out, move tab)
 }
 
-pub fn tab_completion(input: str, candidates: [Candidate]) -> Option<str> {
-    if candidates.len() == 0 || candidates[0].rank != 0 { return .None }
-    let first = candidates[0].replacement
-    if candidates.len() == 1 || candidates[1].rank != 0 { return .Some(first.clone()) }
-    let end = first.len()
-    for i in 1..candidates.len() {
-        if candidates[i].rank != 0 { break }
-        let next = candidates[i].replacement
-        let at = 0u64
-        while at < end && at < next.len() && first.byte(at) == next.byte(at) { at += 1 }
-        end = first.floor_char_boundary(at)
-        if end <= input.len() { return .None }
-    }
-    .Some(first[0..end].clone())
+priv fn complete(mut cache: CompletionCache, input: str, cwd: str, home: str,
+    show_hidden: bool, limit: u64, id: u64, latest: std.sync.Atomic<u64>)
+    -> (Vec<Candidate>, Option<str>) needs { std.os.Libc } {
+    if limit == 0 { return ([], .None) }
+    if input == "~" { return ([Candidate { replacement:"~/", name:"~", is_dir:true }], .Some("~/")) }
+    let prefix = if input.contains("/") { (std.text.rfind(input, "/") ?? 0u64) + 1 } else { 0u64 }
+    let head = input[0..prefix]
+    let path = if head.is_empty() { cwd.clone() } else { expand(head, cwd, home) }
+    if path.is_empty() { return ([], .None) }
+    let dir = std.os.DirFd.open_dir(path) ?? { return ([], .None) }
+    defer dir.close_quiet()
+    if !cache.read(dir, path) { return ([], .None) }
+    cache.matches(dir, head, input[prefix..input.len()], show_hidden, limit, id, latest)
 }
 
-test "completion preserves user shorthand and shared Unicode prefixes" {
+test "completion preserves user shorthand" {
     assert expand("../src", "/a/b", "/home") == "/a/src"
     assert expand("file://localhost/a%20b", "/", "/home") == "/a b"
     assert expand("~/a", "/", "/home") == "/home/a"
     assert tildify("/home2/me", "/home") == "/home2/me"
-    let opts = [
-        Candidate { name: "élan", replacement: "~/élan/", is_dir: true }
-        Candidate { name: "élève", replacement: "~/élève/", is_dir: true }
-    ]
-    assert tab_completion("~/é", opts) == Option.Some("~/él")
+}
+
+test "path completion ranks prefixes, substrings and subsequences and refreshes cached names" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.Fs.make_dir_all(join(root, "Road")) ?? { assert false }
+        for name in ["rocket", "Roll", "aRO", "ar_o", ".rock"] {
+            std.sys.write_text(join(root, name), "x") ?? { assert false }
+        }
+        let cache = CompletionCache {}
+        let latest = std.sync.Atomic.new<u64>(7)
+        let (found, tab) = complete(mut cache, "ro", root, root, false, 64, 7, latest)
+        assert found.len() == 5 && tab.is_none()
+        assert found[0].replacement == "Road/" && found[0].is_dir
+        assert found[1].name == "rocket" && found[2].name == "Roll"
+        assert found[3].name == "aRO" && found[3].rank == 1
+        assert found[4].name == "ar_o" && found[4].rank == 2
+        let expires = cache.expires
+        let (hidden, dot) = complete(mut cache, "~/.r", root, root, false, 64, 7, latest)
+        assert hidden.len() == 1 && dot == .Some("~/.rock")
+        let (all, _) = complete(mut cache, "r", root, root, true, 64, 7, latest)
+        assert all.len() == 6 && expires != 0 && cache.expires == expires
+        std.os.rename(join(root, "Road"), join(root, "Lane")) ?? { assert false }
+        let (changed, unique) = complete(mut cache, "~/la", root, root, false, 64, 7, latest)
+        assert changed.len() == 1 && unique == .Some("~/Lane/")
+        let (gone, _) = complete(mut cache, "Road", root, root, false, 64, 7, latest)
+        assert gone.is_empty()
+        let (stale, canceled) = complete(mut cache, "r", root, root, false, 64, 6, latest)
+        assert stale.is_empty() && canceled.is_none()
+    }
+}
+
+test "path completion computes a Unicode-safe Tab prefix beyond the dropdown limit" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let cache = CompletionCache {}
+        let token = std.sync.Atomic.new<u64>(1)
+        for i in 0..70 {
+            std.sys.write_text(join(root, "Report $i"), "x") ?? { assert false }
+        }
+        for name in ["Reptile", "élan", "élève", "月亮", "月光"] {
+            std.sys.write_text(join(root, name), "x") ?? { assert false }
+        }
+        let (rows, shared) = complete(mut cache, "Re", root, root, false, 64, 1, token)
+        assert rows.len() == 64 && rows[63].name.starts_with("Report") && shared == .Some("Rep")
+        let (_, same) = complete(mut cache, "Rep", root, root, false, 64, 1, token)
+        assert same.is_none()
+        let (_, accented) = complete(mut cache, "~/é", root, root, false, 1, 1, token)
+        assert accented == .Some("~/él")
+        let (_, partial) = complete(mut cache, "月", root, root, false, 1, 1, token)
+        assert partial.is_none()
+    }
+}
+
+test "path completion checks symlink targets even while the parent directory stays unchanged" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let links = join(root, "links")
+        let target = join(root, "target")
+        std.sys.Fs.make_dir_all(links) ?? { assert false }
+        std.os.symlink(target, join(links, "Shortcut")) ?? { assert false }
+        let cache = CompletionCache {}
+        let token = std.sync.Atomic.new<u64>(1)
+        let (broken, _) = complete(mut cache, "Sh", links, root, false, 64, 1, token)
+        assert broken.is_empty()
+        std.sys.Fs.make_dir_all(target) ?? { assert false }
+        let (_, folder) = complete(mut cache, "Sh", links, root, false, 64, 1, token)
+        assert folder == .Some("Shortcut/")
+        std.os.rename(target, join(root, "old")) ?? { assert false }
+        std.sys.write_text(target, "x") ?? { assert false }
+        let (_, file) = complete(mut cache, "Sh", links, root, false, 64, 1, token)
+        assert file == .Some("Shortcut")
+    }
 }

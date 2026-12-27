@@ -231,3 +231,32 @@ test "a successful eject retry clears the busy warning only when the active tab 
         jobs.release()
     }
 }
+
+test "only a pending Tab for the current path can change the editor" {
+    provide { hemlock.native.Mac, haven_files.Darwin } {
+        let s = restore(haven_files.AppState {}, "/sample", ["/sample"])
+        let jobs = haven_files.Jobs.at("/sample", "")
+        let win = hemlock.native.Window.empty()
+        s.edit(jobs, .Path)
+        s.editor.insert("old")
+        s.edited(jobs)
+        let old = s.completion_id
+        s.key(jobs, hemlock.native.Event { kind:10, key:48 }, win, false)
+        s.editor.all()
+        s.editor.insert("new")
+        s.edited(jobs)
+        s.receive(jobs, .Completed { id:old, candidates:[], tab:.Some("old path/") })
+        assert s.editor.text == "new" && s.path_reply is .Waiting
+        s.key(jobs, hemlock.native.Event { kind:10, key:48 }, win, false)
+        s.receive(jobs, .Completed { id:s.completion_id, candidates:[], tab:.Some("new path/") })
+        assert s.editor.text == "new path/" && s.path_reply is .Waiting
+        let last = s.completion_id
+        s.key(jobs, hemlock.native.Event { kind:10, key:48 }, win, false)
+        s.key(jobs, hemlock.native.Event { kind:10, key:36 }, win, false)
+        s.dismiss(jobs)
+        s.receive(jobs, .Completed { id:last, candidates:[], tab:.Some("new path/other") })
+        assert s.field == .None && s.editor.text == "new path/" && s.resolution == 0
+        jobs.stop()
+        jobs.release()
+    }
+}

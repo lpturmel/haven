@@ -31,7 +31,7 @@ pub enum Reply {
     Ejected(str)
     Changed { id: u64, result: Change }
     Preview { id: u64, preview: Preview }
-    Completed { id: u64, candidates: Vec<Candidate> }
+    Completed { id: u64, candidates: Vec<Candidate>, tab: Option<str> }
     Changes { id: u64, stamp: i64 }
     Unchanged
     Listed { id: u64, listing: Listing }
@@ -49,6 +49,7 @@ pub struct Jobs {
     priv scans: std.sync.Channel<Job>
     priv latest_tags: std.sync.Atomic<u64>
     priv latest_sizes: std.sync.Atomic<u64>
+    priv latest_completion: std.sync.Atomic<u64>
     priv latest: std.sync.Atomic<u64>
     priv outstanding: std.sync.Atomic<u64>
     priv watching: std.sync.Atomic<bool>
@@ -68,6 +69,7 @@ pub fn Jobs.at(home: str, file: str) -> Jobs {
         scans: std.sync.Channel.unbounded<Job>()
         latest_tags: std.sync.Atomic.new<u64>(0)
         latest_sizes: std.sync.Atomic.new<u64>(0)
+        latest_completion: std.sync.Atomic.new<u64>(0)
         latest: std.sync.Atomic.new<u64>(0)
         outstanding: std.sync.Atomic.new<u64>(0)
         watching: std.sync.Atomic.new<bool>(false)
@@ -79,6 +81,7 @@ pub fn Jobs.at(home: str, file: str) -> Jobs {
 
 pub fn Jobs.submit(j: Jobs, move request: Job) {
     if request is .Size { id, .. } { j.latest_sizes.store(id, .Release) }
+    if request is .Complete { id, .. } { j.latest_completion.store(id, .Release) }
     if request is .Find { id, .. } { j.latest.store(id, .Release) }
     if request is .ReadTags { id, .. } {
         j.latest_tags.store(id, .Release)
@@ -114,11 +117,14 @@ pub fn Jobs.cancel_sizes(j: Jobs) { j.latest_sizes.store(std.u64.MAX, .Release) 
 
 pub fn Jobs.cancel_find(j: Jobs) { j.latest.store(std.u64.MAX, .Release) }
 
+pub fn Jobs.cancel_completion(j: Jobs) { j.latest_completion.store(std.u64.MAX, .Release) }
+
 pub fn Jobs.stop(j: Jobs) {
     j.stopping.store(true, .Release)
     j.cancel_tags()
     j.cancel_sizes()
     j.cancel_find()
+    j.cancel_completion()
     j.scans.close()
     j.pending.close()
 }
@@ -130,7 +136,7 @@ pub fn Jobs.release(move j: Jobs) {
     done.release()
 }
 
-priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
+priv fn process(j: Jobs, move job: Job, mut cache: CompletionCache) -> Reply needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
     match move job {
         .PreviewRename { id, paths, spec } => {
             let preview = rename_preview(paths, spec)
@@ -158,8 +164,12 @@ priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc
         .Eject(mount) => eject(mount)
         .Change { id, operation } => .Changed { id, result: change(operation) }
         .Preview { id, path } => .Preview { id, preview: preview(path) }
-        .Complete { id, input, cwd, show_hidden } =>
-            .Completed { id, candidates: complete(input, cwd, j.home, show_hidden, 64) }
+        .Complete { id, input, cwd, show_hidden } => {
+            if j.latest_completion.load(.Acquire) != id { return .Unchanged }
+            let (candidates, tab) = complete(mut cache, input, cwd, j.home, show_hidden, 64, id, j.latest_completion)
+            if j.latest_completion.load(.Acquire) != id { return .Unchanged }
+            .Completed { id, candidates: move candidates, tab: move tab }
+        }
         .Changes { id, path, since, rows } => {
             defer j.watching.store(false, .Release)
             let stamp = dir_stamp(path)
@@ -181,13 +191,28 @@ priv fn process(j: Jobs, move job: Job) -> Reply needs { std.sys.Fs, std.os.Libc
     }
 }
 
+// Drop large directories immediately and expire smaller ones even if
+// typing stops and the worker would otherwise sleep indefinitely.
+priv fn next_job(pending: std.sync.Channel<Job>, mut cache: CompletionCache) -> Option<Job> {
+    if cache.expires != 0 {
+        let now = std.perf.now_ns()
+        if cache.expires > now {
+            let timed = pending.recv_timeout(cache.expires - now)
+            if !(timed is .Err(.Timeout)) { return timed.ok() }
+        }
+        cache = CompletionCache {}
+    } else if !cache.entries.is_empty() { cache = CompletionCache {} }
+    (try pending.recv()).ok()
+}
+
 priv fn serve_queue(j: Jobs, pending: std.sync.Channel<Job>, cancellable: bool)
     needs { std.sys.Fs, std.os.Libc, Darwin, std.sys.Process } {
+    let cache = CompletionCache {}
     while true {
-        let request = pending.recv() ?? { break }
+        let request = next_job(pending, mut cache) ?? { break }
         defer { let _ = j.outstanding.fetch_sub(1u64, .AcqRel) }
         if cancellable && j.stopping.load(.Acquire) { break }
-        let reply = process(j, move request)
+        let reply = process(j, move request, mut cache)
         if reply is .Unchanged { continue }
         let _ = j.done.send(move reply)
     }
@@ -269,5 +294,53 @@ test "list and scan progress with two idle image consumers and quit drains mutat
         icons.release()
         assert exists(join(home, "renamed"))
         assert load_from(config, home).default_view == "Columns"
+    }
+}
+
+test "a burst of path edits skips obsolete requests and keeps ordered actions" {
+    provide { std.sys.Host, std.os.Libc, Darwin, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let root = dir.path()
+        let jobs = Jobs.at(root, join(root, "state.json"))
+        std.sys.write_text(join(root, "README"), "x") ?? { assert false }
+        for i in 1..20 {
+            jobs.submit(.Complete { id:i, input:"r", cwd:root.clone(), show_hidden:false })
+        }
+        jobs.submit(.Complete { id:20, input:"read", cwd:root.clone(), show_hidden:false })
+        jobs.submit(.SaveState(AppState {}))
+        scope {
+            let worker = fork { jobs.serve() }
+            assert jobs.wait() is .Some(.Completed { id:20, tab:.Some("README"), .. })
+            assert jobs.wait() is .Some(.Saved)
+            jobs.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        assert !jobs.busy()
+        jobs.release()
+    }
+}
+
+test "the next job releases expired and oversized completion directories" {
+    provide { std.tasks.PoolTasks } {
+        let requests = std.sync.Channel.unbounded<Job>()
+        scope {
+            let sender = fork {
+                let _ = requests.send(.Volumes)
+                let _ = requests.send(.Volumes)
+                requests.close()
+            }
+            for expires in [0u64, 1u64] {
+                let cache = CompletionCache {
+                    expires
+                    entries:[std.sys.DirEntry { name:"Report", kind:.File }]
+                    folded:["report"]
+                }
+                assert next_job(requests, mut cache) is .Some(.Volumes)
+                assert cache.entries.is_empty() && cache.folded.is_empty() && cache.expires == 0
+            }
+            std.tasks.Task.join_ok(move sender)
+        }
+        requests.release()
     }
 }

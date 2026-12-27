@@ -116,6 +116,13 @@ fn Workspace.select(mut s:Workspace,jobs:haven_files.Jobs,row:u32,mode:hemlock.S
     s.dirty = true
 }
 
+// The Start tab displays Home in the path field. Use that same base for
+// relative suggestions and for resolving the text when Return is pressed.
+priv fn Workspace.path_base(s:Workspace) -> str {
+    let path = s.tabs[s.active].path
+    if path.is_empty() { s.home.clone() } else { path.clone() }
+}
+
 fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
     s.close_menu()
     if field == .Bulk {
@@ -128,7 +135,7 @@ fn Workspace.edit(mut s:Workspace,jobs:haven_files.Jobs,field:Field) {
     s.completions.clear()
     let t = s.tabs[s.active]
     let value = match field {
-        .Path => if t.path.is_empty() { s.home.clone() } else { t.path.clone() }
+        .Path => s.path_base()
         .Filter => t.filter.clone()
         .Rename => {
             let paths = s.selected_paths()
@@ -173,19 +180,30 @@ fn Workspace.edited(mut s:Workspace,jobs:haven_files.Jobs) {
             s.matches.clear()
             jobs.cancel_find()
             if !value.is_empty() {
-                let root = if s.tabs[s.active].path.is_empty() { s.home.clone() } else { s.tabs[s.active].path.clone() }
-                jobs.submit(.Find { id:s.completion_id,root:move root,query:move value,show_hidden:s.prefs.show_hidden,respect_gitignore:s.prefs.respect_gitignore })
+                jobs.submit(.Find { id:s.completion_id,root:s.path_base(),query:move value,show_hidden:s.prefs.show_hidden,respect_gitignore:s.prefs.respect_gitignore })
             }
         }
         .Path => {
             s.completion_id += 1
-            jobs.submit(.Complete { id:s.completion_id,input:move value,cwd:s.tabs[s.active].path.clone(),show_hidden:s.prefs.show_hidden })
+            s.completions.clear()
+            s.path_reply = .Waiting
+            s.path_poll_until = std.perf.now_ns() + 80000000
+            jobs.submit(.Complete { id:s.completion_id,input:move value,cwd:s.path_base(),show_hidden:s.prefs.show_hidden })
         }
         .Bulk => s.edited_bulk(jobs)
         .Terminal => { s.prefs.terminal_app = move value; s.changed = true }
         .Editor => { s.prefs.editor_command = move value; s.changed = true }
         _ => {}
     }
+}
+
+fn Workspace.complete_path(mut s:Workspace,jobs:haven_files.Jobs) {
+    if s.path_reply is .Ready(value) {
+        if value is .Some(text) && text != s.editor.text {
+            s.editor = hemlock.Editor.new(text)
+            s.edited(jobs)
+        }
+    } else if s.path_reply is .Waiting { s.path_reply = .Tab }
 }
 
 fn Workspace.change(mut s:Workspace,jobs:haven_files.Jobs,move op:haven_files.Operation) {
@@ -221,8 +239,10 @@ fn Workspace.confirm(mut s:Workspace,jobs:haven_files.Jobs) {
     s.completions.clear()
     match field {
         .Path => {
+            jobs.cancel_completion()
+            s.path_reply = .Ready(.None)
             s.resolution += 1
-            jobs.submit(.Resolve { id:s.resolution,input:move value,cwd:s.tabs[s.active].path.clone() })
+            jobs.submit(.Resolve { id:s.resolution,input:move value,cwd:s.path_base() })
         }
         .Rename => {
             let paths = s.selected_paths()

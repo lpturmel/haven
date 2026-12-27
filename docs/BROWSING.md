@@ -2,9 +2,20 @@
 
 Run `scripts/browse-bench.sh` on macOS to measure Haven’s workspace and filesystem workers. It uses the same Blood flags as the bundled app (`--release --opt z --lto full`). It creates a temporary folder with 20,000 small files across eight extensions and a hidden `.gitignore`, warms up once, and reports medians over nine passes. Each pass checks the results, including the number of matching rows, excluded files and total bytes.
 
-## Measurements
+## Path completion
 
-The starting point was [9027e8c](https://github.com/lpturmel/haven/commit/9027e8c). Both builds used Blood 0.0.22 on the same Apple silicon Mac running macOS 27. Each column gives the median of three independent nine-pass medians. The runs alternated which build went first. Lower times are better.
+Compared with [49e14da](https://github.com/lpturmel/haven/commit/49e14da), using the same benchmark and release flags on both builds. Each value is the median of three nine-pass medians with alternating run order on the same Apple silicon Mac with Blood 0.0.22. The filesystem cache was warm. Each pass first requests suggestions in an empty directory so the worker has to read the 20,000 names again.
+
+| Path field workload | Before (ms) | After (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| First request for `Rep` | 13.374 | 9.481 | 1.41× |
+| Type the remaining nine characters of `Report 12345` | 115.606 | 5.132 | 22.53× |
+
+The second row totals nine round trips to the worker, waiting for each reply. These timings exclude typing delays, AppKit polling and drawing. The worker reads names in directory order, keeps the best 64 suggestions and checks all prefix matches for Tab. It reuses one directory's names and lowercase keys for up to two seconds if the directory identity and metadata still match. It checks symlink targets on every query. Directories with over 32,768 entries or more than 2 MiB of name bytes get a fresh scan on every edit.
+
+## Earlier browsing measurements
+
+The starting point was [9027e8c](https://github.com/lpturmel/haven/commit/9027e8c). This comparison predates the path completion changes. Both builds used Blood 0.0.22 on the same Apple silicon Mac running macOS 27. Each column gives the median of three independent nine-pass medians. The runs alternated which build went first. Lower times are better.
 
 | Workload | Before (ms) | After (ms) | Speedup |
 | --- | ---: | ---: | ---: |
@@ -30,4 +41,4 @@ The [benchmark](../browse/main.blood) times loading through the worker and insta
 
 ## Repeating the comparison
 
-Use separate checkouts with the same compiler and pinned Hemlock packages. To benchmark `9027e8c`, copy the `browse/` directory, `workspace.blood` and `scripts/browse-bench.sh` from this revision into that checkout. Run `scripts/browse-bench.sh` in each checkout. For repeats the compiled program is `target/browse-benchmark`. Run one program at a time and alternate which checkout goes first. The separate `scripts/blood.sh run --release haven_file_perf.main` benchmark covers natural sorting, projection, modification time sorting and syntax highlighting.
+Use separate checkouts with the same compiler and pinned Hemlock packages. To benchmark path completion, copy `browse/main.blood` from this revision into a checkout of `49e14da`. For the earlier comparison, copy the `browse/` directory, `workspace.blood` and `scripts/browse-bench.sh` from `49e14da` into a checkout of `9027e8c`. Run `scripts/browse-bench.sh` in each checkout. For repeats the compiled program is `target/browse-benchmark`. Run one program at a time and alternate which checkout goes first. The separate `scripts/blood.sh run --release haven_file_perf.main` benchmark covers natural sorting, projection, modification time sorting and syntax highlighting.
