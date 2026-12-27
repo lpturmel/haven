@@ -61,6 +61,15 @@ priv fn Driver.reloaded(mut d: Driver, jobs: haven_files.Jobs) needs { std.sys.C
     assert !d.s.loading && d.s.listing.error.is_empty()
 }
 
+// An earlier request may finish before the next key or be skipped entirely.
+priv fn Driver.path_ready(mut d: Driver, jobs: haven_files.Jobs) needs { std.sys.Clock, haven_files.Darwin } {
+    for _ in 0..8 {
+        if d.s.path_reply is .Ready(_) { return }
+        d.reply(jobs)
+    }
+    assert false
+}
+
 @derive(Copy)
 priv enum Scenario { Selection, Tabs, Settings, Completion, Rename, Create, Drops }
 
@@ -169,16 +178,28 @@ priv fn verify(mut d: Driver, jobs: haven_files.Jobs, which: Scenario, root: str
         .Completion => {
             d.cmd(jobs, 37)
             assert d.s.field == .Path && d.s.editor.selected() == root
-            d.type_text(jobs, "Nes")
-            d.reply(jobs)
+            d.type_text(jobs, "al")
+            d.path_ready(jobs)
+            assert d.s.completions[0].name == "alpha.txt"
+            d.cmd(jobs, 0)
+            d.type_text(jobs, "N")
+            d.type_text(jobs, "es")
             assert d.s.completions.is_empty()
-            d.reply(jobs)
+            d.path_ready(jobs)
             assert d.s.completions.len() == 1
             d.draw()
             d.key(jobs, 48)
             assert d.s.editor.text == "Nested Notes/"
-            d.reply(jobs)
+            d.path_ready(jobs)
+            d.key(jobs, 53)
+            // Press both keys before delivering any completion replies.
+            d.cmd(jobs, 37)
+            d.type_text(jobs, "Nes")
+            d.key(jobs, 48)
             d.key(jobs, 36)
+            assert d.s.path_reply is .TabEnter
+            d.path_ready(jobs)
+            assert d.s.editor.text == "Nested Notes/" && d.s.field == .None
             d.reply(jobs)
             d.reloaded(jobs)
             assert d.s.tabs[0].path == nested && d.s.count() == 0
@@ -187,11 +208,23 @@ priv fn verify(mut d: Driver, jobs: haven_files.Jobs, which: Scenario, root: str
             assert d.s.tabs[0].path == root
             d.cmd(jobs, 37)
             d.type_text(jobs, "missing-folder")
-            d.reply(jobs)
-            d.reply(jobs)
+            d.path_ready(jobs)
             d.key(jobs, 36)
             d.reply(jobs)
             assert d.s.message.contains("missing-folder") && d.s.tabs[0].path == root
+            d.dispatch(jobs, hemlock.native.Event { kind:10, key:1, command:true, shift:true })
+            assert d.s.tabs[0].path.is_empty()
+            d.cmd(jobs, 37)
+            assert d.s.editor.selected() == d.s.home
+            d.type_text(jobs, "Proj")
+            d.path_ready(jobs)
+            assert d.s.completions[0].replacement == "Project/"
+            d.key(jobs, 48)
+            d.path_ready(jobs)
+            d.key(jobs, 36)
+            d.reply(jobs)
+            d.reloaded(jobs)
+            assert d.s.tabs[0].path == root
         }
         .Rename => {
             d.dispatch(jobs, hemlock.native.Event { kind: 1, x: 350.0, y: 166.0, clicks: 1 })

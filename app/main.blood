@@ -90,7 +90,18 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
             s.volumes = move items
         }
         .Preview { id,preview } => { if id==s.preview_id { s.preview = move preview } }
-        .Completed { id,candidates } => { if id==s.completion_id { s.completions = move candidates } }
+        .Completed { id,candidates,tab } => {
+            if id != s.completion_id || s.field != .Path { return }
+            if s.path_reply is .TabEnter {
+                if tab is .Some(text) { s.editor = hemlock.Editor.new(text) }
+                s.confirm(jobs)
+            } else {
+                let apply = s.path_reply is .Tab
+                s.completions = move candidates
+                s.path_reply = .Ready(move tab)
+                if apply { s.complete_path(jobs) }
+            }
+        }
         .Changes { id, .. } => { if id==s.request { s.invalidate_images=true; s.refresh(jobs) } }
         .RevealError { id,message } => {
             if id!=s.reveal_id { return }
@@ -204,7 +215,9 @@ fn run(mut app:hemlock.native.App,jobs:haven_files.Jobs,icons:hemlock.ink.Cache,
         }
         // AppKit wakes immediately for input. Poll frequently only while
         // background work can complete, then sleep between maintenance ticks.
-        let timeout = if s.loading { 0.005 } else if jobs.busy() || icons.busy() { 0.04 } else { 0.25 }
+        // Check for a new dropdown promptly, then back off on slow volumes.
+        let completing = s.field == .Path && !(s.path_reply is .Ready(_)) && std.perf.now_ns() < s.path_poll_until
+        let timeout = if completing { 0.002 } else if s.loading { 0.005 } else if jobs.busy() || icons.busy() { 0.04 } else { 0.25 }
         let event = hemlock.native.poll(mut app,timeout)
         if event.kind==0 { continue }
         if settings.id!=0 && event.window==settings.id { input(mut s,mut prefs_view,settings,jobs,event,true) }

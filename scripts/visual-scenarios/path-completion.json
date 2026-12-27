@@ -1,0 +1,8 @@
+{
+  "description": "The path field contains a. The dropdown paints over the narrow list with assets highlighted before the two filenames that start with a.",
+  "view": "List",
+  "size": "900x560",
+  "state": {"preview_visible": false},
+  "env": {"HAVEN_PATH_INPUT": "a"},
+  "args": ["$FIXTURE"]
+}

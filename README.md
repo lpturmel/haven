@@ -51,7 +51,7 @@ The frame benchmark needs a Metal device. It compares every byte of the offscree
 | `↑ ↓`, `⇧↑ ⇧↓` | Move the selection / extend it |
 | `↩`, `⌘↓` | Open |
 | `⌘↑`, `⌘[ ⌘]` | Enclosing folder / back and forward |
-| `⌘L` | Edit the path |
+| `⌘L` | Edit the path. Tab completes a shared prefix and Return opens the path. Relative paths on Start begin in your home folder. |
 | `⌘F` | Filter the folder |
 | `⌘P` | Fuzzy find |
 | `⌘K` | Command palette |

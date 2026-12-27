@@ -14,6 +14,14 @@ enum Field {
     Editor
 }
 
+// Tab and Return can arrive before the worker has matched the latest text.
+enum PathReply {
+    Waiting
+    Tab
+    TabEnter
+    Ready(Option<str>)
+}
+
 @derive(Copy, Eq)
 enum Action {
     Idle
@@ -158,6 +166,8 @@ struct Workspace {
     message: str = ""
     drag: Action = .Idle
     completions: Vec<haven_files.Candidate> = []
+    path_reply: PathReply = .Ready(.None)
+    path_poll_until: u64 = 0
     completion_id: u64 = 0
     typed_at:u64 = 0
     typeahead:str = ""
@@ -235,6 +245,7 @@ fn Workspace.reset_ui(mut s: Workspace) {
     s.field = .None
     s.close_menu()
     s.completions.clear()
+    s.path_reply = .Ready(.None)
     s.preview = haven_files.Preview {}
     s.preview_path = ""
     s.message = ""
