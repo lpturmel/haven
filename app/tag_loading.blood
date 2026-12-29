@@ -10,7 +10,7 @@ struct TagReads {
 }
 
 fn Workspace.fetch_tags(mut s: Workspace, jobs: haven_files.Jobs) {
-    if s.tag_reads.ready.is_empty() || !s.tag_reads.pending.is_empty() { return }
+    if s.read != .Ready || s.tag_reads.ready.is_empty() || !s.tag_reads.pending.is_empty() { return }
     let tab = s.tabs[s.active]
     let all = tab.sort.rank("Tags").is_some()
     let editing = s.field == .Tags && s.tag_edit.waiting
@@ -78,8 +78,7 @@ fn Workspace.receive_tags(mut s: Workspace, jobs: haven_files.Jobs, id: u64, mov
     if id != s.request || s.tag_reads.pending.is_empty() { return }
     for row in s.tag_reads.pending { s.tag_reads.ready[row.to_u64()] = 1 }
     s.tag_reads.completed += s.tag_reads.pending.len()
-    if !tags.is_empty() {
-        haven_files.apply_tag_rows(mut s.listing, s.tag_reads.pending, move tags)
+    if haven_files.apply_tag_rows(mut s.listing, s.tag_reads.pending, move tags) {
         if s.tabs[s.active].sort.rank("Tags").is_some() {
             s.reorder_rows()
         }
@@ -132,9 +131,9 @@ test "tag requests follow visible projected ranges, coalesce movement and skip k
     s.edit(jobs, .Tags)
     assert s.tag_edit.waiting
     s.refresh(jobs)
-    assert s.tag_reads.ready.is_empty() && s.tag_reads.pending.is_empty()
+    assert s.read == .Refreshing && s.tag_reads.ready[288] == 0
     s.receive_tags(jobs, 8, Map.new())
-    assert s.listing.entries.is_empty()
+    assert s.listing.entries.len() == 10000 && s.tag_reads.ready[288] == 0
     s.accept(9, haven_files.Listing { entries: [
         haven_files.Entry { name:"path-288", path:"/sample/path-288", tags:[haven_files.Tag { name:"Green" }] }
     ] })

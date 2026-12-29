@@ -25,9 +25,14 @@ fn headings(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, left:f32, width:f3
     c.fill(left,118.0,width,1.0,0.0,RULE)
 }
 
+fn image_version(file:haven_files.Entry) -> hemlock.ink.FileVersion {
+    // A background folder-size scan changes the displayed byte count only.
+    hemlock.ink.FileVersion { modified:file.modified, modified_nsec:file.modified_nsec, size:if file.is_dir { 0 } else { file.size } }
+}
+
 fn item_icon(icons:hemlock.ink.Cache, c:hemlock.ink.Canvas, file:haven_files.Entry, x:f32, y:f32, side:f32) needs { hemlock.ink.Graphics } {
     if file.is_navigable() { icons.type_icon(c,"public.folder",x,y,side) }
-    else if file.is_package || file.is_symlink { icons.icon(c,file.path,x,y,side) }
+    else if file.is_package || file.is_symlink { icons.icon_at(c,file.path,image_version(file),x,y,side) }
     else { icons.type_icon(c,file.ext,x,y,side) }
 }
 
@@ -122,7 +127,7 @@ fn grid(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.Cach
         let x = left+10.0+(i%layout.columns).to_f32()*layout.tile_width
         let y = origin+(i/layout.columns).to_f32()*layout.tile_height
         v.button(c,.File(i.to_u32()),x,y,layout.tile_width,layout.tile_height,8.0,if t.selected.has(i.to_u32()) { SEL } else { 0 })
-        if haven_files.is_image_ext(file.ext) { icons.rounded_image(c,file.path,x+24.0,y+14.0,side,side,4.0) }
+        if haven_files.is_image_ext(file.ext) { icons.rounded_image_at(c,file.path,image_version(file),x+24.0,y+14.0,side,side,4.0) }
         else { item_icon(icons,c,file,x+24.0,y+14.0,side) }
         let count = std.num.min(3u64,file.tags.len())
         let cy = y+side+26.0
@@ -161,7 +166,7 @@ fn preview(s:Workspace, mut v:Surface, c:hemlock.ink.Canvas, icons:hemlock.ink.C
     } else if t.selected.cursor is .Some(row) && row.to_u64() < s.order.len() {
         let item = s.listing.entries[s.order[row.to_u64()].to_u64()]
         let p = s.preview
-        if p.kind == "Image" { icons.rounded_image(c,item.path,left+16.0,111.0,width-32.0,224.0,6.0) }
+        if p.kind == "Image" { icons.rounded_image_at(c,item.path,image_version(item),left+16.0,111.0,width-32.0,224.0,6.0) }
         else if p.kind == "Text" {
             c.fill(left+12.0,105.0,width-24.0,bottom-205.0,6.0,0x18181bff)
             let span = hemlock.visible_rows(p.lines.len().to_u32(),s.preview_offset,bottom-219.0,17.0,0)
@@ -194,7 +199,7 @@ fn status(s:Workspace, v:Surface, c:hemlock.ink.Canvas, left:f32, bottom:f32) ne
     c.fill(left,bottom,v.width-left-7.0,1.0,0.0,RULE)
     let cy = bottom + 14.0
     c.text(title,left+14.0,cy,310.0,11.0,400,FAINT)
-    if s.loading { c.text("Loading…",left+90.0,cy,100.0,11.0,400,FAINT) }
+    if s.read == .Loading { c.text("Loading…",left+90.0,cy,100.0,11.0,400,FAINT) }
     if !t.filter.is_empty() { c.text("filtered by “${t.filter}”",left+c.measure(title,11.0,400)+24.0,cy,180.0,11.0,400,BLUE) }
     if s.prefs.show_hidden { right(c,"hidden files",v.width-160.0,cy,120.0,11.0,400,FAINT) }
     if !t.path.is_empty() && s.listing.available > 0 {

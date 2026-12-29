@@ -148,14 +148,15 @@ priv fn frame_icons(icons:hemlock.ink.Cache, path:str)
                 let c = hemlock.ink.begin(0, 328, 328, 1312, scale)
                 defer c.end()
                 c.clear()
-                if kind=="bmp" { icons.image(c, path, 0.0, 0.0, size, size) }
+                let version = hemlock.ink.FileVersion { size:14454, modified:1600000000 }
+                if kind=="bmp" { icons.rounded_image_at(c, path, version, 0.0, 0.0, size, size, 0.0) }
                 else { icons.type_icon(c, kind, 0.0, 0.0, size) }
                 let completed = false
                 for _ in 0..5000 {
                     if icons.poll() { completed = true; break }
                     std.tasks.sleep(std.time.millis(1)) ?? { break }
                 }
-                if kind=="bmp" { icons.image(c, path, 0.0, 0.0, size, size) }
+                if kind=="bmp" { icons.rounded_image_at(c, path, version, 0.0, 0.0, size, size, 0.0) }
                 else { icons.type_icon(c, kind, 0.0, 0.0, size) }
                 let middle = (size.to_f64()*scale*0.5).to_u64()
                 let pixel = [0u32]
@@ -329,5 +330,57 @@ test "Metal frame parity and completed render time" {
         assert icons.misses() == misses
         icons.release()
         assert changed == 0
+    }
+}
+
+// Force a repaint between the watch event, directory reply and preview
+// reply. A correct final frame alone would miss a one-frame flash.
+test "refresh paints identical intermediate frames in List, Grid and Columns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, hemlock.native.Mac, haven_files.Darwin, hemlock.ink.Graphics } {
+        let dir = std.r#test.TempDir.new() ?? { assert false; return }
+        defer dir.close_quiet()
+        let picture = haven_files.join(dir.path(), "Sample.bmp")
+        frame_picture(picture)
+        let icons = hemlock.ink.Cache.new()
+        frame_icons(icons, picture)
+        let jobs = haven_files.Jobs.at(dir.path(), "")
+        let w = 1240u64
+        let h = 780u64
+        let before = hemlock.ink.begin(0,w,h,w*4,1.0)
+        let during = hemlock.ink.begin(0,w,h,w*4,1.0)
+        defer before.end()
+        defer during.end()
+        for spec in [
+            FrameCase { name:"list", code:true },
+            FrameCase { name:"grid", view:"Grid", picture:picture.clone() },
+            FrameCase { name:"columns", view:"Columns", code:true }
+        ] {
+            let scene = frame_scene(spec)
+            scene.position(2)
+            let focus = scene.model.selected_paths()[0].clone()
+            scene.model.preview.path = focus.clone()
+            scene.model.preview_path = focus.clone()
+            let row = scene.model.tabs[0].selected.cursor ?? 0u32
+            let index = scene.model.order[row.to_u64()].to_u64()
+            scene.model.preview_version = image_version(scene.model.listing.entries[index])
+            let next = scene.model.listing.clone()
+            // Same displayed date and size but a different content version.
+            next.entries[index].modified_nsec += 1
+            scene.draw(spec,hemlock.ink.begin(before.bitmap_data(),w,h,w*4,1.0),icons)
+            let misses = icons.misses()
+            scene.model.dirty = false
+            scene.model.receive(jobs,.Changes { id:0,stamp:1 })
+            assert !scene.model.dirty && scene.model.read == .Refreshing
+            scene.draw(spec,hemlock.ink.begin(during.bitmap_data(),w,h,w*4,1.0),icons)
+            assert frame_difference(before,during,w,h,true) == 0 && icons.misses() == misses
+            scene.model.receive(jobs,.Listed { id:1,listing:move next })
+            assert scene.model.read == .Ready && scene.model.selected_paths() == [focus.clone()]
+            assert scene.model.preview_id == 1 && scene.model.preview.path == focus
+            scene.draw(spec,hemlock.ink.begin(during.bitmap_data(),w,h,w*4,1.0),icons)
+            assert frame_difference(before,during,w,h,true) == 0
+        }
+        jobs.stop()
+        jobs.release()
+        icons.release()
     }
 }

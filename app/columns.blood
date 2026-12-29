@@ -17,7 +17,7 @@ fn Workspace.column_ticket(mut s: Workspace) -> u64 {
 }
 
 fn Workspace.save_parent(mut s: Workspace, path: str, dest: str) {
-    if s.loading || path.is_empty() || path == dest || !s.tabs[s.active].tag.is_empty() { return }
+    if s.read == .Loading || path.is_empty() || path == dest || !s.tabs[s.active].tag.is_empty() { return }
     if path != "/" && !dest.starts_with("$path/") { return }
     if s.tabs[s.active].view != 3 || s.listing.entries.is_empty() { return }
     let ticket = s.column_ticket()
@@ -63,6 +63,17 @@ fn Workspace.prepare_columns(mut s: Workspace) {
     s.columns = move chain
 }
 
+// Explicit Refresh and Show Hidden also reload the visible ancestor
+// columns. Keep their rows and offsets until each fresh ticket arrives.
+fn Workspace.refresh_all(mut s: Workspace, jobs: haven_files.Jobs) {
+    s.preview_path = ""
+    s.refresh(jobs)
+    for i in 0..s.columns.len() {
+        if s.columns[i].visible { s.columns[i].ticket = 0 }
+    }
+    s.fetch_columns(jobs)
+}
+
 fn Workspace.fetch_columns(mut s: Workspace, jobs: haven_files.Jobs) {
     for i in 0..s.columns.len() {
         if !s.columns[i].visible || s.columns[i].ticket != 0 { continue }
@@ -81,6 +92,8 @@ fn Workspace.column_reply(mut s: Workspace, ticket: u64, move listing: haven_fil
     if s.adjacent.ticket == ticket {
         s.adjacent.order = listing.project(sort, "")
         s.adjacent.listing = move listing
+        let limit = std.num.max(0.0f32, s.adjacent.order.len().to_f32()*24.0+16.0-s.rows_height)
+        s.adjacent.offset = std.num.min(s.adjacent.offset, limit)
         return
     }
     for parent in mut s.columns {

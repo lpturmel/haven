@@ -1,0 +1,6 @@
+{
+  "description": "After an in-place write, notes.md remains highlighted and its preview reads Updated while open. The row, icon and selected byte count stay visible.",
+  "view": "List",
+  "state": {"preview_visible": true},
+  "args": ["$FIXTURE/docs/notes.md"]
+}

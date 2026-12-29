@@ -39,7 +39,7 @@ priv fn watch_rows(s: Workspace, tick: u64) -> Vec<haven_files.WatchRow> {
 
 fn Workspace.watch(s: Workspace, jobs: haven_files.Jobs) needs { haven_files.Darwin } {
     let tab = s.tabs[s.active]
-    if s.loading || !tab.tag.is_empty() || tab.path.is_empty() { return }
+    if s.read != .Ready || !tab.tag.is_empty() || tab.path.is_empty() { return }
     jobs.submit(.Changes {
         id: s.request
         path: tab.path.clone()

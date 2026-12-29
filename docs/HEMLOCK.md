@@ -1,11 +1,12 @@
 # Haven on Metal
 
-Both the workspace and Settings use [Hemlock Ink](https://github.com/lpturmel/hemlock/tree/7eccfa0981971dbc68cb2d729cef28a895800355/ink) and the [native Metal backend](https://github.com/lpturmel/hemlock/tree/7eccfa0981971dbc68cb2d729cef28a895800355/native). The [previous release](BLOOD.md) used a CPU framebuffer and a final Metal copy. Haven now submits drawing commands and cached assets directly to a compute kernel that writes the drawable. There is no CPU window framebuffer or final blit on this path.
+Both the workspace and Settings use [Hemlock Ink](https://github.com/lpturmel/hemlock/tree/83d1431340d7d3e7a9395c0ca3bffbf114238efa/ink) and the [native Metal backend](https://github.com/lpturmel/hemlock/tree/83d1431340d7d3e7a9395c0ca3bffbf114238efa/native). The [previous release](BLOOD.md) used a CPU framebuffer and a final Metal copy. Haven now submits drawing commands and cached assets directly to a compute kernel that writes the drawable. There is no CPU window framebuffer or final blit on this path.
 
 ## How a frame runs
 
 - [Startup](../app/main.blood) prepares the Metal pipeline on a worker while the main thread starts AppKit and installs menus. Only a pipeline for the same device and shader is reused. Settings shares this pipeline with the workspace.
 - Blood computes layout, hit targets and virtual rows. The image worker decodes assets. CoreText shapes labels and provides glyph coverage on cache misses. CoreGraphics supplies reusable coverage for native rounded paths. Each window owns a shared command mapping and an atlas of reusable resources.
+- A folder refresh keeps the displayed snapshot interactive until the new listing arrives. Path-specific icons and thumbnails use the file modification time and size from that listing. Ink keeps the existing pixels on screen while decoding a changed file. Generic file-type icons stay cached across refreshes.
 - Hemlock records clipped commands and bins them by tile. The GPU evaluates panel coverage, samples text, masks and images, blends layers in order and writes the final BGRA pixels once. The CPU submits asynchronously and waits for completion before reusing a mapping. Atlas overflow discards the incomplete recording and retries. The initial mapping is 1 MiB and the per-window growth limit is 256 MiB.
 - The independent CPU drawing path remains available for reference tests. Swift and Python utilities run outside the application for validation. Haven and Hemlock require no Rust or external window toolkit.
 

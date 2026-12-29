@@ -153,7 +153,7 @@ fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Ca
     let bottom = v.height-33.0
     let home = s.tabs[s.active].path.is_empty()
     let mode = s.tabs[s.active].view
-    let plan = haven_views.panel(mode,home,false,s.prefs.preview_visible,s.order.is_empty(),s.loading,!s.tabs[s.active].filter.is_empty(),!s.listing.error.is_empty())
+    let plan = haven_views.panel(mode,home,false,s.prefs.preview_visible,s.order.is_empty(),s.read == .Loading,!s.tabs[s.active].filter.is_empty(),!s.listing.error.is_empty())
     let pw = std.num.min(s.prefs.preview_width,width-270.0)
     let room = if plan.preview==1 { width-pw-plan.splitter } else if mode==3 { 230.0f32 } else { width }
     s.prepare_viewport(room,bottom,mode)
@@ -163,7 +163,9 @@ fn paint(mut s:Workspace,mut v:Surface,c:hemlock.ink.Canvas,icons:hemlock.ink.Ca
         s.reveal_row()
         s.reveal_after_layout = false
     }
-    if !home && !s.loading { s.tabs[s.active].offset = std.num.clamp(s.tabs[s.active].offset,0.0f32,limit) }
+    if !home && s.read != .Loading { s.tabs[s.active].offset = std.num.clamp(s.tabs[s.active].offset,0.0f32,limit) }
+    let preview_limit = std.num.max(0.0f32, s.preview.lines.len().to_f32()*17.0+228.0-v.height)
+    s.preview_offset = std.num.clamp(s.preview_offset,0.0f32,preview_limit)
     if visible { sidebar(s,mut v,c,rail) }
     panel(c,left-1.0,6.0,width+2.0,v.height-12.0,10.0,CARD,0xffffff14)
     strip(s,mut v,c,chrome,left)
