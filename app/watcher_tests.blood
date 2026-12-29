@@ -56,7 +56,7 @@ test "opening a file focuses it, then an in-place write refreshes the active tab
             let worker = fork { jobs.serve() }
             s.load(jobs)
             if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
-            assert !s.loading && s.tabs[0].path == root
+            assert s.read == .Ready && s.tabs[0].path == root
             assert s.count() == 1 && s.tabs[0].selected.has(0)
             assert s.listing.entries[0].path == file && s.listing.entries[0].size == 1
 
@@ -71,14 +71,15 @@ test "opening a file focuses it, then an in-place write refreshes the active tab
             s.watch(jobs)
             jobs.submit(.List { id: 100, path: root.clone(), show_hidden: false })
             if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
-            assert s.loading && s.request == initial + 1 && s.invalidate_images
-            if s.loading {
+            assert s.read == .Refreshing && s.request == initial + 1
+            assert s.count() == 1 && s.tabs[0].selected.has(0) && s.selection_bytes == 1
+            if s.read == .Refreshing {
                 assert jobs.wait() is .Some(.Listed { id: 100, .. })
                 if jobs.wait() is .Some(reply) { s.receive(jobs, move reply) } else { assert false }
-                assert !s.loading && s.listing.entries[0].size == 3
+                assert s.read == .Ready && s.listing.entries[0].size == 3 && s.selection_bytes == 3
                 assert s.tabs[0].selected.has(0)
                 s.receive(jobs, .Changes { id: initial, stamp: s.listing.stamp })
-                assert !s.loading
+                assert s.read == .Ready
             }
             jobs.stop()
             std.tasks.Task.join_ok(move worker)

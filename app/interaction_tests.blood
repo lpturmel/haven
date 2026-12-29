@@ -56,9 +56,9 @@ priv fn Driver.reply(mut d: Driver, jobs: haven_files.Jobs) needs { std.sys.Cloc
 }
 
 priv fn Driver.reloaded(mut d: Driver, jobs: haven_files.Jobs) needs { std.sys.Clock, haven_files.Darwin } {
-    assert d.s.loading
+    assert d.s.read != .Ready
     d.reply(jobs)
-    assert !d.s.loading && d.s.listing.error.is_empty()
+    assert d.s.read == .Ready && d.s.listing.error.is_empty()
 }
 
 // An earlier request may finish before the next key or be skipped entirely.
@@ -553,7 +553,7 @@ test "Show in Finder preserves the selection while refreshing or restoring a tab
     ] })
     s.select(jobs,0,.Only)
     s.refresh(jobs)
-    assert s.loading && s.order.is_empty() && s.finder_selection() == ["/sample/B.txt"]
+    assert s.read == .Refreshing && s.count() == 1 && s.finder_selection() == ["/sample/B.txt"]
     s.activate(jobs,.Tab(1))
     assert s.finder_selection() == ["/other"]
     s.activate(jobs,.Tab(0))
@@ -655,6 +655,104 @@ test "typing follows display order, cycles and scrolls to the selected row" {
         d.key(jobs, 53)
         d.type_text(jobs, "ä")
         assert d.s.selected_paths() == ["/sample/Äpfel"]
+        jobs.stop()
+        jobs.release()
+    }
+}
+
+test "live refresh accepts clicks and shift selection until the replacement arrives" {
+    provide { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
+        let jobs = haven_files.Jobs.at("/sample","")
+        let d = Driver { s:restore(haven_files.AppState { preview_visible:false },"/sample",["/sample","/other"]) }
+        let listing = haven_files.Listing {}
+        for name in ["b","c","d"] {
+            listing.entries.push(haven_files.Entry { path:"/sample/$name", name:name.clone(), sort_key:name.clone() })
+        }
+        d.s.accept(0,listing.clone())
+        d.draw()
+        d.key(jobs,125)
+        d.cmd(jobs,15)
+        assert d.s.read == .Refreshing && d.s.selected_paths() == ["/sample/b"]
+        d.draw()
+        d.dispatch(jobs,hemlock.native.Event { kind:1, x:350.0, y:191.0, clicks:1 })
+        d.dispatch(jobs,hemlock.native.Event { kind:10, key:126, shift:true })
+        assert d.s.selected_paths() == ["/sample/c","/sample/d"]
+        let stale = d.s.request
+        d.s.refresh(jobs)
+        d.s.receive(jobs,.Listed { id:stale,listing:haven_files.Listing {} })
+        assert d.s.count()==3 && d.s.read == .Refreshing
+        listing.entries.push(haven_files.Entry { path:"/sample/a",name:"a",sort_key:"a" })
+        d.s.receive(jobs,.Listed { id:d.s.request,listing:move listing })
+        assert d.s.count()==4 && d.s.selected_paths() == ["/sample/c","/sample/d"]
+        assert d.s.tabs[0].selected.anchor == .Some(3) && d.s.tabs[0].selected.cursor == .Some(2)
+        d.dispatch(jobs,hemlock.native.Event { kind:10, key:126, shift:true })
+        assert d.s.selected_paths() == ["/sample/b","/sample/c","/sample/d"]
+        d.s.activate(jobs,.Close(1))
+        d.s.activate(jobs,.Tab(0))
+        assert d.s.read == .Ready && d.s.count()==4
+        d.s.refresh(jobs)
+        let active = d.s.request
+        d.s.go(jobs,"/elsewhere")
+        d.s.receive(jobs,.Listed { id:active,listing:haven_files.Listing { error:"late" } })
+        assert d.s.read == .Loading && d.s.count()==0 && d.s.listing.error.is_empty()
+        jobs.stop()
+        jobs.release()
+    }
+}
+
+test "Columns refresh retains the peek and scroll until a current reply replaces it" {
+    provide { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
+        let jobs = haven_files.Jobs.at("/sample","")
+        let d = Driver { s:restore(haven_files.AppState { default_view:"Columns" },"/sample",["/sample"]) }
+        let listing = haven_files.Listing { entries:[
+            haven_files.Entry { path:"/sample/A", name:"A", is_dir:true }
+        ] }
+        d.s.accept(0,listing.clone())
+        d.key(jobs,124)
+        let ticket = d.s.adjacent.ticket
+        let child = haven_files.Listing {}
+        for i in 0..60 { child.entries.push(haven_files.Entry { path:"/sample/A/$i", name:"$i" }) }
+        d.s.column_reply(ticket,move child)
+        d.s.adjacent.offset = 72.0
+        d.draw()
+        d.cmd(jobs,15)
+        assert d.s.adjacent.order.len()==60 && d.s.adjacent.offset==72.0
+        d.s.receive(jobs,.Listed { id:d.s.request,listing:move listing })
+        d.draw()
+        assert d.s.adjacent.ticket != ticket && d.s.adjacent.offset==72.0 && !d.s.follow_columns
+        d.s.column_reply(ticket,haven_files.Listing {})
+        assert d.s.adjacent.order.len()==60
+        d.s.column_reply(d.s.adjacent.ticket,haven_files.Listing {})
+        assert d.s.adjacent.order.is_empty() && d.s.adjacent.offset==0.0
+        jobs.stop()
+        jobs.release()
+    }
+}
+
+test "quick navigation retires old hit targets before presentation and slow loads wake once" {
+    provide { hemlock.ink.Graphics, haven_files.Darwin } {
+        let jobs = haven_files.Jobs.at("/sample","")
+        let d = Driver { s:restore(haven_files.AppState {},"/sample",["/sample"]) }
+        d.s.load(jobs)
+        d.s.advance_loading(d.v,900.0,560.0,0)
+        assert d.s.loading_until == 0
+        d.s.accept(d.s.request,haven_files.Listing { entries:[haven_files.Entry { path:"/sample/a", name:"a" }] })
+        d.draw()
+        assert d.v.actions.contains(.File(0))
+        d.s.go(jobs,"/next")
+        let deadline = d.s.loading_until
+        d.s.advance_loading(d.v,900.0,560.0,deadline-1)
+        d.draw()
+        assert d.s.loading_until != 0 && !d.v.actions.contains(.File(0))
+        d.s.accept(d.s.request,haven_files.Listing {})
+        assert d.s.loading_until == 0 && d.s.read == .Ready
+        d.s.go(jobs,"/slow")
+        d.s.dirty = false
+        d.s.advance_loading(d.v,900.0,560.0,d.s.loading_until)
+        assert d.s.loading_until == 0 && d.s.dirty && d.s.read == .Loading
+        d.s.dirty = false
+        d.s.advance_loading(d.v,900.0,560.0,std.u64.MAX)
+        assert !d.s.dirty
         jobs.stop()
         jobs.release()
     }

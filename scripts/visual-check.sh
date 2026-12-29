@@ -134,7 +134,14 @@ capture() {
         sleep 0.1
     done
     [[ -n "${pid}" ]] || { echo "error: Haven did not start" >&2; exit 2; }
-    sleep 2.5 # first paint, icons, blur
+    if [[ "${name}" == live-refresh ]]; then
+        # Keep the selected file at the same path across a watcher tick.
+        sleep 1.5
+        printf '# Notes\n\nUpdated while open\n' >"${FIXTURE}/docs/notes.md"
+        sleep 2
+    else
+        sleep 2.5 # first paint, icons, blur
+    fi
     local info="" wid bounds
     # The first launch of a fresh ad-hoc-signed bundle can be slow to show.
     for _ in $(seq 1 20); do

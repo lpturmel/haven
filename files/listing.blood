@@ -37,6 +37,33 @@ pub struct Listing {
     error: str = ""
 }
 
+/// Bridge asynchronous metadata reads across a same-folder replacement.
+/// Index only entries with values to carry, since row numbers can change.
+/// The new snapshot still owns all authoritative filesystem metadata.
+pub fn Listing.inherit_metadata(mut next: Listing, mut old: Listing) {
+    let known: Map<str,u64> = Map.new()
+    for i in 0..old.entries.len() {
+        let e = old.entries[i]
+        if e.dir_sized || (next.deferred_tags && !e.tags.is_empty()) {
+            known.insert(e.path.clone(), i)
+        }
+    }
+    if known.is_empty() { return }
+    for item in mut next.entries {
+        let i = known.remove(item.path) ?? { continue }
+        let prior = old.entries[i]
+        if item.is_dir && prior.dir_sized && !item.is_symlink &&
+            (item.ext == "app" || (item.modified == prior.modified && item.modified_nsec == prior.modified_nsec)) {
+            item.dir_sized = true
+            item.size = prior.size
+        }
+        if next.deferred_tags && item.tags.is_empty() {
+            item.tags = std.mem.replace(mut old.entries[i].tags, [])
+        }
+        if known.is_empty() { break }
+    }
+}
+
 pub fn parent(path: str) -> str { std.path.parent(path) ?? "/" }
 pub fn basename(path: str) -> str { std.path.file_name(path) ?? path.clone() }
 pub fn join(dir: str, name: str) -> str { std.path.join(dir, name) }
@@ -302,4 +329,25 @@ test "bulk records check returned masks, lengths, offsets and terminators before
     record[24] = 20
     record[4] = 1
     assert bulk_record(record, 0, SIZE_ATTRIBUTES, 36).is_none()
+}
+
+test "a refresh carries deferred tags and folder measurements by path only" {
+    let prior = Listing { entries:[
+        Entry { path:"/dir", is_dir:true, dir_sized:true, size:16, modified:1 }
+        Entry { path:"/Tool.app", is_dir:true, dir_sized:true, size:20, modified:1 }
+        Entry { path:"/note", size:10, tags:[Tag { name:"Red" }] }
+    ] }
+    let next = Listing { deferred_tags:true, entries:[
+        Entry { path:"/new" }
+        Entry { path:"/note", size:23 }
+        Entry { path:"/Tool.app", is_dir:true, ext:"app", modified:2 }
+        Entry { path:"/dir", is_dir:true, modified:2 }
+    ] }
+    next.inherit_metadata(mut prior)
+    assert next.entries[0].tags.is_empty() && next.entries[1].tags[0].name == "Red"
+    assert next.entries[1].size == 23 && next.entries[2].bytes() == .Some(20)
+    assert next.entries[3].bytes().is_none()
+    let eager = Listing { entries:[Entry { path:"/note" }] }
+    eager.inherit_metadata(mut next)
+    assert eager.entries[0].tags.is_empty()
 }

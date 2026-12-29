@@ -31,7 +31,7 @@ fn initial_workspace(jobs:haven_files.Jobs, move saved:Option<haven_files.Reply>
 // simply looks up the correct pixel dimensions again.
 fn Workspace.preload(mut s:Workspace, icons:hemlock.ink.Cache, width:f32, height:f32, scale:f64)
     needs { hemlock.ink.Graphics } {
-    if s.loading { return }
+    if s.read == .Loading { return }
     let view = s.tabs[s.active].view
     let left = if s.sidebar { s.prefs.sidebar_width+5.0 } else { 7.0f32 }
     let room = width-left-7.0
@@ -60,9 +60,9 @@ fn Workspace.preload(mut s:Workspace, icons:hemlock.ink.Cache, width:f32, height
     let side = match view { 2 => s.prefs.grid_icon_size, 3 => 16.0f32, _ => 18.0f32 }
     for i in first..std.num.min(first+64,end) {
         let file = s.listing.entries[s.order[i].to_u64()]
-        if view==2 && haven_files.is_image_ext(file.ext) { icons.prefetch_image(file.path,side,scale) }
+        if view==2 && haven_files.is_image_ext(file.ext) { icons.prefetch_image_at(file.path,image_version(file),side,scale) }
         else if file.is_navigable() { icons.prefetch_type("public.folder",side,scale) }
-        else if file.is_package || file.is_symlink { icons.prefetch_icon(file.path,side,scale) }
+        else if file.is_package || file.is_symlink { icons.prefetch_icon_at(file.path,image_version(file),side,scale) }
         else { icons.prefetch_type(file.ext,side,scale) }
     }
 }

@@ -42,9 +42,8 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
             if !result.undo.is_empty() { s.undo.push(move result.undo) }
             if !result.error.is_empty() { s.message = result.error.clone() }
             if id==s.command_id && s.command_dir==s.tabs[s.active].path {
-                s.invalidate_images = true
                 s.pending = move result.paths
-                s.load(jobs)
+                s.refresh(jobs)
                 if id==s.rename_command && result.error.is_empty() { s.rename_listing=s.request }
             }
         }
@@ -68,15 +67,17 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
                 s.tabs[i].path = ""
                 s.tabs[i].selected.clear()
             }
-            s.load(jobs)
+            if s.tabs[s.active].path.is_empty() { s.load(jobs) }
             jobs.submit(.Volumes)
         }
         .Size { id,row,bytes } => { s.receive_size(jobs,id,row,bytes); return }
         .Found { id,matches } => { if id==s.completion_id { s.matches=move matches } }
         .Listed { id, listing } => {
             if id==s.request {
+                let all = s.sizes.all
                 s.accept(id,move listing)
-                s.queue_sizes(jobs,false)
+                s.sizes = SizeReads {}
+                s.queue_sizes(jobs,all)
                 s.peek(jobs)
                 if id!=0 && id==s.rename_listing { s.rename_listing=0; s.edit(jobs,.Rename) }
             } else { s.column_reply(id,move listing) }
@@ -89,7 +90,10 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
             }
             s.volumes = move items
         }
-        .Preview { id,preview } => { if id==s.preview_id { s.preview = move preview } }
+        .Preview { id,preview } => {
+            if id!=s.preview_id { return }
+            s.preview = move preview
+        }
         .Completed { id,candidates,tab } => {
             if id != s.completion_id || s.field != .Path { return }
             if s.path_reply is .TabEnter {
@@ -102,7 +106,10 @@ fn Workspace.receive(mut s:Workspace,jobs:haven_files.Jobs,move response:haven_f
                 if apply { s.complete_path(jobs) }
             }
         }
-        .Changes { id, .. } => { if id==s.request { s.invalidate_images=true; s.refresh(jobs) } }
+        .Changes { id, .. } => {
+            if id==s.request { s.refresh(jobs) }
+            return
+        }
         .RevealError { id,message } => {
             if id!=s.reveal_id { return }
             s.message = move message
@@ -122,6 +129,16 @@ fn open_surface(app:hemlock.native.App, options:hemlock.native.Options) -> hemlo
     move win
 }
 
+// First paint, a resized window, and an active editor need immediate
+// presentation. On a slow volume wake once to show normal loading feedback.
+fn Workspace.advance_loading(mut s:Workspace, v:Surface, width:f32, height:f32, now:u64) {
+    if s.loading_until == 0 { return }
+    if now < s.loading_until && v.width == width && v.height == height &&
+        s.field == .None && s.menu.is_empty() { return }
+    s.loading_until = 0
+    s.dirty = true
+}
+
 fn render_window(mut s:Workspace,mut v:Surface,mut win:hemlock.native.Window,icons:hemlock.ink.Cache,settings:bool)
     needs { hemlock.native.Mac, hemlock.ink.Graphics, haven_files.Darwin } {
     if !win.gpu_ready() { return }
@@ -137,6 +154,9 @@ fn render_window(mut s:Workspace,mut v:Surface,mut win:hemlock.native.Window,ico
         if settings { settings_page(s,mut v,c) }
         else { paint(mut s,mut v,c,icons) }
         c.end()
+        // The new hit tree must replace the old one immediately even
+        // when the previous drawable stays on screen for a few frames.
+        if !settings && s.loading_until != 0 { return }
         if c.gpu_ok() {
             let _ = hemlock.native.present_gpu(mut win)
             return
@@ -207,8 +227,10 @@ fn run(mut app:hemlock.native.App,jobs:haven_files.Jobs,icons:hemlock.ink.Cache,
         }
         if settings.id!=0 && hemlock.native.refresh(mut settings) { s.dirty = true }
         while jobs.poll() is .Some(reply) { s.receive(jobs,move reply) }
-        if s.invalidate_images { icons.clear(); s.invalidate_images=false }
         while icons.poll() { s.dirty = true }
+        if s.loading_until != 0 {
+            s.advance_loading(view,window.width.to_f32(),window.height.to_f32(),std.perf.now_ns())
+        }
         if s.dirty {
             s.dirty = false
             render_window(mut s,mut view,mut window,icons,false)
@@ -231,7 +253,7 @@ fn run(mut app:hemlock.native.App,jobs:haven_files.Jobs,icons:hemlock.ink.Cache,
         // background work can complete, then sleep between maintenance ticks.
         // Check for a new dropdown promptly, then back off on slow volumes.
         let completing = s.field == .Path && !(s.path_reply is .Ready(_)) && std.perf.now_ns() < s.path_poll_until
-        let timeout = if completing { 0.002 } else if s.loading { 0.005 } else if jobs.busy() || icons.busy() { 0.04 } else { 0.25 }
+        let timeout = if completing { 0.002 } else if s.read != .Ready { 0.005 } else if jobs.busy() || icons.busy() { 0.04 } else { 0.25 }
         let event = hemlock.native.poll(mut app,timeout)
         if event.kind==0 { continue }
         if settings.id!=0 && event.window==settings.id { input(mut s,mut prefs_view,settings,jobs,event,true) }

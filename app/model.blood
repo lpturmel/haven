@@ -128,6 +128,11 @@ fn Tab.title(t: Tab) -> str {
     else { haven_files.basename(t.path) }
 }
 
+// Only a change of location needs an empty loading view. A refresh keeps
+// the current snapshot interactive until its replacement is ready.
+@derive(Copy, Eq)
+enum ListingRead { Ready, Loading, Refreshing }
+
 struct Workspace {
     prefs: haven_files.AppState = haven_files.AppState {}
     home: str = ""
@@ -141,7 +146,8 @@ struct Workspace {
     unfiltered: Vec<u32> = []
     selection_bytes: u64 = 0
     request: u64 = 0
-    loading: bool = false
+    read: ListingRead = .Ready
+    loading_until: u64 = 0
     dirty: bool = true
     changed: bool = false
     sidebar: bool = true
@@ -177,7 +183,6 @@ struct Workspace {
     pending: Vec<str> = []
     rename_command: u64 = 0
     rename_listing: u64 = 0
-    invalidate_images: bool = false
     tag_edit: TagEdit = TagEdit {}
     tag_reads: TagReads = TagReads {}
     reveal_after_layout: bool = false
@@ -198,6 +203,7 @@ struct Workspace {
     last_column: u64 = 1000000000
     select_first: u64 = 0
     preview_path: str = ""
+    preview_version: hemlock.ink.FileVersion = hemlock.ink.FileVersion {}
 }
 
 fn restore(move prefs: haven_files.AppState, home: str, args: [str]) -> Workspace {
@@ -293,7 +299,13 @@ fn Workspace.close_tab(mut s: Workspace, index: u64) {
     if s.tabs.len() == 1 { s.quit = true; return }
     let tab = s.tabs.remove(index) ?? { return }
     s.closed.push(move tab)
-    let dest = if index < s.active { s.active - 1 } else { std.num.min(s.active, s.tabs.len() - 1) }
+    if index != s.active {
+        if index < s.active { s.active -= 1 }
+        s.changed = true
+        s.reveal = true
+        return
+    }
+    let dest = std.num.min(s.active, s.tabs.len() - 1)
     s.switch(dest)
 }
 
@@ -319,31 +331,45 @@ fn breadcrumbs(path: str) -> Vec<str> {
 }
 
 fn Workspace.load(mut s: Workspace, jobs: haven_files.Jobs) {
-    s.request += 1
-    jobs.cancel_tags()
-    if s.field == .Tags { s.tag_edit.waiting = true }
     s.reveal_after_layout = false
     s.tag_reads = TagReads {}
-    let path = s.tabs[s.active].path.clone()
-    s.crumbs = breadcrumbs(path)
+    s.crumbs = breadcrumbs(s.tabs[s.active].path)
     s.preview_id += 1
+    s.preview_path = ""
     s.adjacent = Column {}
     s.preview = haven_files.Preview {}
     s.prepare_columns()
     s.order.clear()
     s.unfiltered = []
     s.selection_bytes = 0
-    jobs.cancel_sizes()
-    s.sizes = SizeReads {}
     s.listing = haven_files.Listing {}
-    s.loading = !path.is_empty()
-    if !s.tabs[s.active].tag.is_empty() {
-        s.loading=true
-        jobs.submit(.Tagged { id:s.request,name:s.tabs[s.active].tag.clone() })
-    } else if s.loading {
-        jobs.submit(.List { id: s.request, path: move path, show_hidden: s.prefs.show_hidden })
-    }
+    s.request_listing(jobs, .Loading)
+    // Give a fast navigation a chance to replace the previous frame
+    // directly. Only the empty loading frame is delayed, never a result.
+    s.loading_until = if s.read == .Loading { std.perf.now_ns() + 50000000 } else { 0u64 }
     s.dirty = true
+}
+
+fn Workspace.refresh(mut s: Workspace, jobs: haven_files.Jobs) {
+    if s.read == .Loading { s.load(jobs); return }
+    let rename = s.rename_listing != 0 && s.rename_listing == s.request
+    s.request_listing(jobs, .Refreshing)
+    if rename { s.rename_listing = s.request }
+}
+
+priv fn Workspace.request_listing(mut s: Workspace, jobs: haven_files.Jobs, read: ListingRead) {
+    s.request += 1
+    s.read = read
+    jobs.cancel_tags()
+    jobs.cancel_sizes()
+    // Never submit indices from the retained snapshot under the new ID.
+    s.sizes = SizeReads { all: read == .Refreshing && s.sizes.all }
+    let path = s.tabs[s.active].path.clone()
+    if !s.tabs[s.active].tag.is_empty() {
+        jobs.submit(.Tagged { id:s.request,name:s.tabs[s.active].tag.clone() })
+    } else if !path.is_empty() {
+        jobs.submit(.List { id: s.request, path: move path, show_hidden: s.prefs.show_hidden })
+    } else { s.read = .Ready }
 }
 
 fn Workspace.project(mut s: Workspace) {
@@ -378,6 +404,7 @@ fn Workspace.count(s: Workspace) -> u32 { s.order.len().to_u32() }
 fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing) {
     if id != s.request { return }
     let revealing = !listing.reveal_file.is_empty()
+    let refreshing = s.read == .Refreshing && !revealing
     if revealing {
         let dir = haven_files.parent(listing.reveal_file)
         s.location(dir,false)
@@ -385,20 +412,25 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
         s.prepare_columns()
         s.pending.push(listing.reveal_file.clone())
     }
+    if refreshing { listing.inherit_metadata(mut s.listing) }
     s.tag_reads = TagReads {}
     if listing.deferred_tags { s.tag_reads.ready = Vec.zeroed_u8(listing.entries.len()) }
-    s.listing = move listing
-    s.loading = false
+    let previous = std.mem.replace(mut s.listing, move listing)
+    let rows = std.mem.replace(mut s.order, [])
+    s.read = .Ready
+    s.loading_until = 0
     s.project()
-    let pending=std.mem.replace(mut s.pending, [])
-    s.restore_selection(move pending)
+    // Resolve the live selection at swap time. A file operation can
+    // explicitly select its result, e.g. the newly created folder.
+    if refreshing && s.pending.is_empty() { s.refresh_selection(previous, rows) }
+    else { s.restore_selection(std.mem.replace(mut s.pending, [])) }
     if id != 0 && s.select_first == id && !s.order.is_empty() {
         let count = s.count()
         s.tabs[s.active].selected.select(count, 0, .Only)
     }
     // A watcher refresh can replace an outstanding deferred read with
     // an eagerly loaded listing, even while the editor is open.
-    if s.field == .Tags && s.tag_edit.waiting {
+    if s.field == .Tags {
         let remaining = s.selected_paths()
         if remaining.len() != s.tag_edit.paths.len() {
             // A changed selection invalidates the open editor.
@@ -407,7 +439,7 @@ fn Workspace.accept(mut s: Workspace, id: u64, move listing: haven_files.Listing
         } else { s.tag_status() }
     }
     s.reveal_after_layout = revealing
-    if revealing || s.tabs[s.active].view == 3 { s.reveal_row() }
+    if revealing || (!refreshing && s.tabs[s.active].view == 3) { s.reveal_row() }
 }
 
 fn Workspace.selected_paths(s: Workspace) -> Vec<str> {

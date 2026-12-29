@@ -11,6 +11,7 @@ struct SizeReads {
 
 fn Workspace.queue_sizes(mut s: Workspace, jobs: haven_files.Jobs, all: bool) {
     if s.sizes.all { return }
+    if s.read != .Ready { s.sizes.all = all; return }
     let extending = s.sizes.running != 0
     s.sizes.all = all
     for i in 0..s.listing.entries.len() {

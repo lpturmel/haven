@@ -14,22 +14,22 @@ fn tag_swatch(i:u64) -> str {
 
 fn Workspace.tag_status(mut s:Workspace) {
     s.tag_edit.waiting=false
-    s.tag_edit.counts=Map.new()
+    let counts:Map<str,u64> = Map.new()
     let selection=s.tabs[s.active].selected
     for i in 0..s.order.len() {
         if !selection.has(i.to_u32()) { continue }
         let index=s.order[i].to_u64()
         if !s.tag_reads.ready.is_empty() && s.tag_reads.ready[index]==0 {
             s.tag_edit.waiting=true
-            s.tag_edit.counts=Map.new()
             return
         }
         for tag in s.listing.entries[index].tags {
             let key=std.text.ascii_lower_str(tag.name)
-            let count=s.tag_edit.counts.get(key) ?? 0u64
-            s.tag_edit.counts.insert(move key,count+1)
+            let count=counts.get(key) ?? 0u64
+            counts.insert(move key,count+1)
         }
     }
+    s.tag_edit.counts = move counts
 }
 
 fn Workspace.apply_tag(mut s:Workspace,jobs:haven_files.Jobs,tag:haven_files.Tag,enabled:bool) {

@@ -1,6 +1,6 @@
 namespace haven_files
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Tag {
     name: str
     color: str = "None"

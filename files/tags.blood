@@ -160,12 +160,18 @@ priv fn deferred_tags(id: u64, packed: [u8], latest: std.sync.Atomic<u64>) -> Re
     .TagRows { id, tags: move found }
 }
 
-pub fn apply_tag_rows(mut listing: Listing, rows: [u32], move tags: Map<str, Vec<Tag>>) {
+pub fn apply_tag_rows(mut listing: Listing, rows: [u32], move tags: Map<str, Vec<Tag>>) -> bool {
+    let changed = false
     for row in rows {
         let i = row.to_u64()
-        if tags.remove(listing.entries[i].path) is .Some(values) { listing.entries[i].tags = move values }
-        if tags.len() == 0 { break }
+        // A negative result also replaces tags inherited from an earlier
+        // snapshot, including when the entire batch is untagged.
+        let values = tags.remove(listing.entries[i].path) ?? []
+        if listing.entries[i].tags == values { continue }
+        listing.entries[i].tags = move values
+        changed = true
     }
+    changed
 }
 
 test "deferred tags skip stale results and bind by path after reordering" {
@@ -185,8 +191,11 @@ test "deferred tags skip stale results and bind by path after reordering" {
         let .TagRows { id, tags } = deferred_tags(2, bytes, latest) else { assert false; return }
         assert id == 2 && tags.len() == 1
         listing.entries.swap(0, 1)
-        apply_tag_rows(mut listing, rows, move tags)
+        assert apply_tag_rows(mut listing, rows, move tags)
         assert listing.entries[0].tags.is_empty()
         assert listing.entries[1].tags[0].color == "Green"
+        assert apply_tag_rows(mut listing, rows, Map.new())
+        assert listing.entries[1].tags.is_empty()
+        assert !apply_tag_rows(mut listing, rows, Map.new())
     }
 }

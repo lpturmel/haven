@@ -23,22 +23,65 @@ fn Workspace.restore_selection(mut s:Workspace,move paths:Vec<str>) {
     }
 }
 
-fn Workspace.refresh(mut s:Workspace,jobs:haven_files.Jobs) {
-    if !s.loading { s.pending = s.selected_paths() }
-    s.load(jobs)
+// Keep a range (including its direction) when the row identities are
+// unchanged. Remap by path if items moved, including a deselected anchor.
+fn Workspace.refresh_selection(mut s:Workspace, previous:haven_files.Listing, rows:[u32]) {
+    let old = s.tabs[s.active].selected
+    if old.count == 0 && old.anchor.is_none() { return }
+    let n = s.count()
+    if old.count == 1 && old.cursor == old.anchor && old.cursor is .Some(row) {
+        let i = row.to_u64()
+        let path = previous.entries[rows[i].to_u64()].path
+        if row < n && path == s.listing.entries[s.order[i].to_u64()].path { return }
+        s.restore_selection([path.clone()])
+        return
+    }
+    let moved = for i in 0..rows.len() {
+        let pos = i.to_u32()
+        if !old.has(pos) && old.anchor != .Some(pos) { continue }
+        if pos >= n || previous.entries[rows[i].to_u64()].path != s.listing.entries[s.order[i].to_u64()].path {
+            break true
+        }
+    } else { false }
+    if !moved { return }
+    let wanted:Map<str,u32> = Map.new()
+    for i in 0..rows.len() {
+        if old.has(i.to_u32()) || old.anchor == .Some(i.to_u32()) {
+            wanted.insert(previous.entries[rows[i].to_u64()].path.clone(),i.to_u32())
+        }
+    }
+    let result = hemlock.Selection {}
+    let cursor:Option<u32> = .None
+    let anchor:Option<u32> = .None
+    for i in 0..s.order.len() {
+        let prior = wanted.remove(s.listing.entries[s.order[i].to_u64()].path) ?? { continue }
+        if old.has(prior) { result.select(n,i.to_u32(),.Toggle) }
+        if old.cursor == .Some(prior) { cursor = .Some(i.to_u32()) }
+        if old.anchor == .Some(prior) { anchor = .Some(i.to_u32()) }
+        if wanted.is_empty() { break }
+    }
+    if cursor.is_some() { result.cursor = cursor }
+    result.anchor = anchor
+    s.tabs[s.active].selected = move result
 }
 
 fn Workspace.go(mut s:Workspace,jobs:haven_files.Jobs,path:str) {
+    if !path.is_empty() && path == s.tabs[s.active].path && s.tabs[s.active].tag.is_empty() && s.tabs[s.active].filter.is_empty() {
+        s.refresh_all(jobs)
+        return
+    }
     s.location(path,true)
     s.pending.clear()
     s.load(jobs)
 }
 
 fn Workspace.remember_selection(mut s:Workspace) {
-    s.tabs[s.active].selection = if s.loading { s.pending.clone() } else { s.selected_paths() }
+    s.tabs[s.active].selection = if s.read == .Loading { s.pending.clone() } else { s.selected_paths() }
 }
 
 fn Workspace.activate(mut s:Workspace,jobs:haven_files.Jobs,a:Action) {
+    if a is .Tab(i) && (i == s.active || i >= s.tabs.len()) { return }
+    if a is .Close(i) && i != s.active { s.close_tab(i); return }
     s.remember_selection()
     match a {
         .Tab(i) => s.switch(i)
@@ -88,24 +131,45 @@ fn Workspace.selected_bytes(s:Workspace) -> u64 {
 }
 
 fn Workspace.peek(mut s:Workspace,jobs:haven_files.Jobs) {
+    // A new selection while a mutation is being re-listed wins over its
+    // requested focus. Never open Rename on the newly clicked item.
+    if s.read == .Refreshing { s.pending.clear(); s.rename_listing = 0 }
     s.selection_bytes = s.selected_bytes()
-    s.preview_id += 1
-    s.preview_offset = 0.0
-    s.preview = haven_files.Preview {}
-    s.adjacent = Column {}
-    s.follow_columns = true
     let t = s.tabs[s.active]
-    if t.selected.count != 1 || (!s.prefs.preview_visible && t.view!=3) { return }
-    let .Some(cursor) = t.selected.cursor else { return }
-    if cursor >= s.count() { return }
+    let cursor = t.selected.cursor ?? std.u32.MAX
+    if t.selected.count != 1 || (!s.prefs.preview_visible && t.view!=3) || cursor >= s.count() {
+        s.preview_id += 1
+        s.preview_path = ""
+        s.preview = haven_files.Preview {}
+        s.preview_offset = 0.0
+        s.adjacent = Column {}
+        return
+    }
     let entry = s.listing.entries[s.order[cursor.to_u64()].to_u64()]
-    if t.view == 3 && entry.is_navigable() {
-        let path = entry.path.clone()
+    let column = t.view == 3 && entry.is_navigable()
+    let version = image_version(entry)
+    let path = entry.path.clone()
+    if path == s.preview_path && version == s.preview_version && column == !s.adjacent.path.is_empty() { return }
+    s.preview_id += 1
+    s.preview_path = path.clone()
+    s.preview_version = version
+    // Preserve same-path content and scroll while its fresh read runs.
+    // Changing selection must immediately retire the old preview.
+    if path != s.preview.path || column {
+        if path != s.adjacent.path { s.follow_columns = true }
+        s.preview = haven_files.Preview {}
+        s.preview_offset = 0.0
+    }
+    if column {
         let id = s.column_ticket()
-        s.adjacent = Column { path: path.clone(), ticket: id }
+        if path != s.adjacent.path {
+            s.adjacent = Column { path: path.clone() }
+        }
+        s.adjacent.ticket = id
         jobs.submit(.List { id, path:move path, show_hidden:s.prefs.show_hidden })
     } else {
-        jobs.submit(.Preview { id:s.preview_id,path:entry.path.clone() })
+        s.adjacent = Column {}
+        jobs.submit(.Preview { id:s.preview_id,path:move path })
     }
 }
 
@@ -327,7 +391,7 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             s.location(dest,false)
             s.load(jobs)
         }
-        .Refresh => { s.columns.clear(); s.refresh(jobs); jobs.submit(.Volumes) }
+        .Refresh => { s.refresh_all(jobs); jobs.submit(.Volumes) }
         .NewTab | .Tab(_) | .Close(_) | .Reopen | .OpenTab => s.activate(jobs,a)
         .Open => s.open(jobs)
         .Edit(field) => s.edit(jobs,field)
@@ -349,7 +413,7 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
         .Sidebar => s.sidebar = !s.sidebar
         .Smoothing => { s.prefs.font_smoothing = !s.prefs.font_smoothing; s.changed=true }
         .Ignore => { s.prefs.respect_gitignore = !s.prefs.respect_gitignore; s.changed=true }
-        .Hidden => { s.columns.clear(); s.prefs.show_hidden = !s.prefs.show_hidden; s.changed=true; s.refresh(jobs) }
+        .Hidden => { s.prefs.show_hidden = !s.prefs.show_hidden; s.changed=true; s.refresh_all(jobs) }
         .Preview => { s.prefs.preview_visible = !s.prefs.preview_visible; s.changed=true; s.peek(jobs) }
         .Icon(delta) => { s.prefs.grid_icon_size=std.num.clamp(s.prefs.grid_icon_size+delta.to_f32(),48.0f32,128.0f32); s.changed=true }
         .Order(_) | .FoldersFirst => {
@@ -358,6 +422,7 @@ fn Workspace.action(mut s:Workspace,jobs:haven_files.Jobs,a:Action,win:hemlock.n
             else { s.tabs[at].sort.folders_first = !s.tabs[at].sort.folders_first }
             s.preference()
             s.project()
+            if !s.adjacent.path.is_empty() { s.adjacent.order = s.adjacent.listing.project(s.tabs[at].sort,"") }
             s.restore_selection(move paths)
             s.peek(jobs)
         }
